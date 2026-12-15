@@ -3,6 +3,7 @@
 import hashlib
 import os
 import re
+import uuid
 
 import httpx
 
@@ -484,9 +485,22 @@ def build_anthropic_client_kwargs(config: dict) -> dict:
     base_url = ai_cfg.get("base_url") or os.environ.get("ANTHROPIC_BASE_URL")
     if base_url:
         kwargs["base_url"] = base_url
+        # OpenCode Go 要求 x-opencode-session；SDK 没有对应配置项，这里补一个稳定的会话头
+        if "opencode.ai" in base_url:
+            kwargs["default_headers"] = {"x-opencode-session": f"ses_{uuid.uuid4().hex}"}
 
     if _ambient_proxy_vars():
-        kwargs["http_client"] = httpx.Client(trust_env=False)
+        # anthropic>=2.20 的会话客户端基于 httpx2；直接传入 httpx.Client 会被拒绝。
+        http_module = httpx
+        try:
+            import httpx2
+
+            from anthropic import _base_client as _anthropic_base_client
+            if getattr(_anthropic_base_client, "httpx2", None) is not None:
+                http_module = httpx2
+        except ImportError:
+            pass
+        kwargs["http_client"] = http_module.Client(trust_env=False)
 
     return kwargs
 

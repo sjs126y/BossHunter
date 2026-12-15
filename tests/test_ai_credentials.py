@@ -172,7 +172,8 @@ class AnthropicCredentialTests(unittest.TestCase):
         fake_client = SimpleNamespace(trust_env=False, close=lambda: None)
         with (
             patch.dict("os.environ", {"HTTP_PROXY": "http://127.0.0.1:7897"}, clear=True),
-            patch("bosshunter.ai.credentials.httpx.Client", return_value=fake_client) as client_ctor,
+            patch("bosshunter.ai.credentials.httpx.Client", return_value=fake_client) as httpx_client_ctor,
+            patch("httpx2.Client", return_value=fake_client, create=True) as httpx2_client_ctor,
         ):
             result = credentials.build_anthropic_client_kwargs({"ai": {"api_key": "from-config"}})
 
@@ -180,7 +181,10 @@ class AnthropicCredentialTests(unittest.TestCase):
         try:
             self.assertIn("http_client", result)
             self.assertFalse(client.trust_env)
-            client_ctor.assert_called_once_with(trust_env=False)
+            # anthropic>=2.20 uses httpx2; older SDKs use httpx. Only the active
+            # SDK's client constructor should be invoked.
+            ctor = httpx2_client_ctor if httpx2_client_ctor.called else httpx_client_ctor
+            ctor.assert_called_once_with(trust_env=False)
         finally:
             if client is not None:
                 client.close()
