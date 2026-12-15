@@ -9,7 +9,7 @@
 - 远端 `upstream`：官方仓库 `https://github.com/shengjidaguai-china/BossHunter.git`（只读拉取，不直接改）。
 - 分支 `main`：跟随 `upstream/main`，不要在这里写本地改动。
 - 分支 `local/custom`：长期维护分支，所有本地改动都在这个分支的提交里。
-- 目前没有配置 `origin`/fork；如果要做云端备份，可以 fork 到个人账号后 `git remote add origin <fork-url>` 并推送 `local/custom`。
+- 远端 `origin`：个人 fork `https://github.com/sjs126y/BossHunter.git`，用于推送 `local/custom` 做云端备份；上游更新仍从 `upstream` 拉取。日常本地修改并提交后执行 `git push origin local/custom` 即可备份到 GitHub。
 - 工作区里的 `D:\Develop\BossHunter-pr` 是 2026-12-15 准备上游 PR 时的临时克隆，已过时，不要在那里改代码（可删除）。
 
 当前 `local/custom` 提交（基于 `c6e2301`）：
@@ -80,6 +80,7 @@
    - `ai.base_url` 仍是带 `/go` 的地址，`bosshunter ai-status` 通过。
 5. 重启服务（见第 6 节），打开 `http://127.0.0.1:8686` 刷新页面，确认配置页和运行正常。
 6. 可选：更新前用 `git tag backup/local-custom-YYYYMMDD` 打个备份标签；更新后如果上游已经合并了某项本地功能，可以用 `git revert <本地提交>` 去掉本地重复实现。
+7. 合并并验证通过后，把更新后的本地分支推送到个人 fork：`git push origin local/custom`。
 
 ## 5. 验证清单
 
