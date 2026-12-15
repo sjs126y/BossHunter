@@ -160,8 +160,21 @@ def normalize_ai_error(exc: Exception, response: object | None = None) -> AIRequ
         return AIRequestError("output_limit", "当前模型不接受设置的输出 Token 上限", status_code)
     if isinstance(exc, httpx.InvalidURL):
         return AIRequestError("invalid_url", "AI 接口地址无效", status_code)
-    if isinstance(exc, httpx.RequestError):
-        return AIRequestError("network", "AI 服务连接失败或超时", status_code)
+    # SDK (anthropic>=2.20) may wrap httpx2/httpcore2 errors in APIConnectionError
+    # or APITimeoutError; walk the cause chain so these count as network failures.
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        module = type(current).__module__ or ""
+        name = type(current).__name__
+        if (
+            isinstance(current, httpx.RequestError)
+            or module.startswith(("httpx2", "httpcore", "httpcore2"))
+            or name in {"APIConnectionError", "APITimeoutError", "ConnectError", "ReadTimeout", "ConnectTimeout", "RemoteProtocolError"}
+        ):
+            return AIRequestError("network", "AI 服务连接失败或超时", status_code)
+        current = current.__cause__ or current.__context__
     return AIRequestError("request_failed", "AI 服务请求失败", status_code)
 
 

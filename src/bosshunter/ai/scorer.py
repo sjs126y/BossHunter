@@ -1,6 +1,7 @@
 """AI Scorer - Match jobs against resume using Claude API."""
 
 import json
+import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +11,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from bosshunter.ai.credentials import AIRequestError, call_anthropic_text, get_ai_api_key
 from bosshunter.ai.prefilter import _parse_salary_range_k, quick_score
-from bosshunter.cancellation import OperationCancelled, run_cancellable
+from bosshunter.cancellation import OperationCancelled, get_stop_event, run_cancellable
 from bosshunter.collection.text import clean_job_description
 from bosshunter.db import (
     add_history,
@@ -187,6 +188,34 @@ def _call_claude(prompt: str, config: dict, max_tokens: int | None = None) -> st
         ),
         config,
     )
+
+
+def _call_scoring_ai(
+    prompt: str,
+    config: dict,
+    max_tokens: int | None = None,
+    *,
+    transient_attempts: int = 3,
+) -> str | None:
+    """Call the scoring model, retrying transient connection drops before pausing the batch."""
+    for attempt in range(1, transient_attempts + 1):
+        try:
+            return _call_claude(prompt, config, max_tokens)
+        except AIRequestError as exc:
+            if exc.kind not in {"network", "request_failed"} or attempt >= transient_attempts:
+                raise
+            _notify(
+                config,
+                f"AI 连接临时中断（{exc.user_message}），正在重试（{attempt + 1}/{transient_attempts}）…",
+            )
+            delay = 2 ** attempt
+            stop_event = get_stop_event(config)
+            if stop_event is not None:
+                if stop_event.wait(delay):
+                    raise OperationCancelled("用户已请求停止") from exc
+            else:
+                time.sleep(delay)
+    raise AIRequestError("request_failed", "AI 服务请求失败")
 
 
 def _salary_fit_summary(salary: str, salary_min: float, salary_max: float, salary_ceil: float) -> str:
@@ -631,7 +660,7 @@ def _request_score(
     ai_cfg = config.get("ai", {}) if isinstance(config.get("ai"), dict) else {}
     response: str | None = None
     try:
-        response = _call_claude(_build_scoring_prompt(job, resume, config), config)
+        response = _call_scoring_ai(_build_scoring_prompt(job, resume, config), config)
     except AIRequestError as exc:
         if exc.kind == "output_truncated":
             _notify(config, f"{job['company']}｜{job['title']} 的评分回答被截断，正在增大输出 Token 上限后重试。")
@@ -641,7 +670,7 @@ def _request_score(
                 configured_tokens = 8192
             retry_tokens = min(max(configured_tokens * 2, 512), 65536)
             try:
-                response = _call_claude(_build_scoring_prompt(job, resume, config), config, retry_tokens)
+                response = _call_scoring_ai(_build_scoring_prompt(job, resume, config), config, retry_tokens)
             except AIRequestError as retry_exc:
                 if retry_exc.kind == "empty_response":
                     # 空响应用保持"空结果"语义：落入下方按配置重试，仍空则岗位级失败（#101 回归）。
@@ -654,7 +683,7 @@ def _request_score(
         elif exc.kind == "output_limit":
             _notify(config, f"{job['company']}｜{job['title']} 正在降低输出 Token 上限后重试评分。")
             try:
-                response = _call_claude(_build_scoring_prompt(job, resume, config), config, 128)
+                response = _call_scoring_ai(_build_scoring_prompt(job, resume, config), config, 128)
             except AIRequestError as retry_exc:
                 if retry_exc.kind == "empty_response":
                     response = None
@@ -669,7 +698,7 @@ def _request_score(
             except (TypeError, ValueError):
                 retry_tokens = 1024
             try:
-                response = _call_claude(_build_scoring_prompt(job, resume, config), config, retry_tokens)
+                response = _call_scoring_ai(_build_scoring_prompt(job, resume, config), config, retry_tokens)
             except AIRequestError as retry_exc:
                 if retry_exc.kind == "empty_response":
                     response = None
@@ -695,7 +724,7 @@ def _request_score(
             f"{job['company']}｜{job['title']} 未返回完整评分，正在重试（{attempt}/{max_attempts}）。",
         )
         try:
-            response = _call_claude(_build_scoring_prompt(job, resume, config), config)
+            response = _call_scoring_ai(_build_scoring_prompt(job, resume, config), config)
         except AIRequestError as retry_exc:
             if retry_exc.kind in {"token_quota", "rate_limit", "auth", "network", "request_failed"}:
                 return ScoreOutcome(pause_reason=str(retry_exc))
@@ -725,7 +754,7 @@ def _score_job_with_ai(
         return outcome
 
     try:
-        response = _call_claude(_build_review_prompt(job, resume, first, config), config)
+        response = _call_scoring_ai(_build_review_prompt(job, resume, first, config), config)
     except AIRequestError as exc:
         if exc.kind in {"token_quota", "rate_limit", "auth", "network", "request_failed"}:
             return ScoreOutcome(result=first, pause_reason=str(exc))
