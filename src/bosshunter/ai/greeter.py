@@ -93,6 +93,25 @@ REVIEW_PROMPT = """请评估以下{platform}招呼语的质量。
 """
 
 
+JOB_TAG_PROMPT = """你是招聘岗位分类器。请根据岗位标题和职位描述，判断这个岗位最符合下面哪个标签。
+
+## 可选标签
+{label_lines}
+
+## 判定要求
+1. 先看岗位的核心职责和日常工作内容，不要因为 JD 里提到某个技术名词就归入该标签。
+2. 混合岗位按主要职责和占比更大的方向判断；只有一个标签明显符合日常工作的主体时才选它。
+3. 必须从可选标签中原样选一个；确实都不符合时才输出 "other"。
+4. 标签名称按原文输出，不要改写、翻译或补充说明。
+
+## 岗位信息
+- 职位：{title}
+- 公司：{company}
+- 职位描述：{jd}
+
+只输出一个 JSON 对象，不要 Markdown、不要解释：{{"label": "标签名称或 other"}}"""
+
+
 def _get_resume_text(config: dict) -> str:
     """Read the full resume for local-only validation."""
     resume_path = Path(config.get("profile", {}).get("resume_path", "./resume.md"))
@@ -634,6 +653,94 @@ def _generate_with_token_retry(
         raise
 
 
+def _parse_greeting_templates(value: object) -> tuple[list[dict], str]:
+    """Validate configured per-label greeting templates.
+
+    Each template is ``{"label", "description", "greeting"}``; the description
+    is the AI classifier's judging criteria and the greeting is sent verbatim.
+    """
+    if value is None:
+        return [], ""
+    if not isinstance(value, list):
+        return [], "分岗位招呼语必须是列表"
+    templates: list[dict] = []
+    seen: set[str] = set()
+    for index, item in enumerate(value, start=1):
+        if not isinstance(item, dict):
+            return [], f"第 {index} 个分岗位招呼语格式不正确"
+        label = str(item.get("label") or "").strip()
+        description = str(item.get("description") or "").strip()
+        greeting = str(item.get("greeting") or "").strip()
+        if not label:
+            return [], f"第 {index} 个分岗位招呼语缺少标签名称"
+        if len(label) > 40:
+            return [], f"标签「{label}」不能超过40字"
+        if label.casefold() in seen:
+            return [], f"标签名称重复：{label}"
+        seen.add(label.casefold())
+        if not description:
+            return [], f"标签「{label}」需要填写判定说明，供 AI 识别岗位"
+        if len(description) > 500:
+            return [], f"标签「{label}」的判定说明不能超过500字"
+        if not greeting:
+            return [], f"标签「{label}」的招呼语不能为空"
+        if len(greeting) > 300:
+            return [], f"标签「{label}」的招呼语不能超过300字"
+        templates.append({"label": label, "description": description, "greeting": greeting})
+    return templates, ""
+
+
+def _parse_job_tag_response(response: str | None, templates: list[dict]) -> str | None:
+    """Parse the classifier reply into a configured label or ``other``."""
+    if not response:
+        return None
+    def _tag_key(value: str) -> str:
+        return re.sub(r"\s+", "", value).casefold()
+
+    known = {item["label"].casefold(): item["label"] for item in templates}
+    known_normalized = {_tag_key(item["label"]): item["label"] for item in templates}
+    text = response.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    candidates = [text, *re.findall(r"\{[^{}]*\}", text)]
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            continue
+        raw = data.get("label", data.get("tag")) if isinstance(data, dict) else data
+        if not isinstance(raw, str):
+            continue
+        value = raw.strip()
+        if value.casefold() == "other":
+            return "other"
+        if value.casefold() in known:
+            return known[value.casefold()]
+        if _tag_key(value) in known_normalized:
+            return known_normalized[_tag_key(value)]
+    stripped = re.sub(r'^[\s"\'“”‘’`]+|[\s"\'“”‘’`。.!！]+$', "", text)
+    if stripped.casefold() == "other":
+        return "other"
+    return known.get(stripped.casefold()) or known_normalized.get(_tag_key(stripped))
+
+
+def _classify_job_tag(job: dict, config: dict, templates: list[dict]) -> str | None:
+    """Ask the configured AI model which greeting label fits this job."""
+    label_lines = "\n".join(
+        f"- {item['label']}：{item['description']}" for item in templates
+    )
+    jd = _truncate_prompt_text(clean_job_description(job.get("jd", "")), 2000) or "无详细描述"
+    prompt = JOB_TAG_PROMPT.format(
+        label_lines=label_lines,
+        title=job.get("title", "") or "未提供",
+        company=job.get("company", "") or "未提供",
+        jd=jd,
+    )
+    response = _call_claude(prompt, config, 1024, purpose="greeting_tag")
+    return _parse_job_tag_response(response, templates)
+
+
 def greeting_config_error(config: dict) -> str:
     profile = config.get("profile", {})
     enabled = profile.get("ai_greeting_enabled", True)
@@ -644,8 +751,11 @@ def greeting_config_error(config: dict) -> str:
         return "固定招呼语必须是文本"
     if len(fixed.strip()) > 300:
         return "固定招呼语不能超过300字"
-    if not enabled and not fixed.strip():
-        return "关闭 AI 招呼语后，请先填写固定招呼语"
+    templates, template_error = _parse_greeting_templates(profile.get("greeting_templates"))
+    if template_error:
+        return template_error
+    if not enabled and not fixed.strip() and not templates:
+        return "关闭 AI 招呼语后，请先填写固定招呼语或至少配置一个分岗位招呼语"
     return ""
 
 
@@ -758,6 +868,15 @@ def generate_greetings(config: dict, job_ids: list[str] | None = None, db_path=N
     review_threshold = ai_cfg.get("greeting_review_threshold", 7.0)
     style_suggestions_enabled = ai_enabled and ai_cfg.get("greeting_style_suggestions", False) is not False
 
+    # Fixed-greeting mode with per-label templates: the AI model classifies each
+    # job first, then the matching template text is sent verbatim. Jobs that
+    # match no label fall back to fixed_greeting (or the first template).
+    templates, _ = _parse_greeting_templates(
+        config.get("profile", {}).get("greeting_templates")
+    )
+    fallback_greeting = fixed_greeting or (templates[0]["greeting"] if templates else "")
+    tag_ai_unavailable = ""
+
     recent_rows = db.execute(
         """
         SELECT greeting
@@ -819,10 +938,41 @@ def generate_greetings(config: dict, job_ids: list[str] | None = None, db_path=N
                     progress.update(task, advance=1, description=f"生成招呼语 ({index}/{len(jobs)})")
                     continue
                 try:
-                    greeting = (
-                        _generate_with_token_retry(job, resume_summary, config, "", recent_openings)
-                        if ai_enabled else fixed_greeting
-                    )
+                    if ai_enabled:
+                        greeting = _generate_with_token_retry(job, resume_summary, config, "", recent_openings)
+                    elif templates and not tag_ai_unavailable:
+                        label: str | None = None
+                        try:
+                            label = _classify_job_tag(job, config, templates)
+                        except AIRequestError as exc:
+                            tag_ai_unavailable = str(exc)
+                            _notify(
+                                config,
+                                f"AI 岗位标签识别暂不可用：{exc}；本轮剩余岗位先使用兜底招呼语。",
+                                error=True,
+                            )
+                        matched = next(
+                            (item for item in templates if label and item["label"].casefold() == label.casefold()),
+                            None,
+                        )
+                        if matched is not None:
+                            greeting = matched["greeting"]
+                            detail = f"AI 判定标签：{matched['label']}"
+                        else:
+                            greeting = fallback_greeting
+                            if tag_ai_unavailable and label is None:
+                                detail = "AI 标签识别不可用，使用兜底招呼语"
+                            elif label:
+                                detail = f"AI 判定标签：{label}（使用兜底招呼语）"
+                            else:
+                                detail = "AI 未返回可识别标签（使用兜底招呼语）"
+                        add_history(db, job["id"], "greeting_tag", detail)
+                        _notify(config, f"{job['company']}｜{job['title']}：{detail}")
+                    elif templates:
+                        greeting = fallback_greeting
+                        add_history(db, job["id"], "greeting_tag", "AI 标签识别不可用，使用兜底招呼语")
+                    else:
+                        greeting = fallback_greeting
                 except OperationCancelled:
                     cancelled = True
                     break

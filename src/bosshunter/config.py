@@ -78,6 +78,7 @@ DEFAULTS: dict[str, Any] = {
         "greeting_preference": "",
         "ai_greeting_enabled": True,
         "fixed_greeting": "",
+        "greeting_templates": [],
         "salary_min": 0,
         "salary_max": 0,
         "salary_ceil_ratio": 1.5,

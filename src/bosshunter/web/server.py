@@ -935,7 +935,7 @@ def _refresh_greeting_settings(config: dict) -> dict:
 	if config.get("_workbench_live_greeting_settings"):
 		latest = load_config(CONFIG_PATH)
 		for section, fields in {
-			"profile": ("ai_greeting_enabled", "fixed_greeting", "greeting_preference"),
+			"profile": ("ai_greeting_enabled", "fixed_greeting", "greeting_templates", "greeting_preference"),
 			"ai": ("greeting_style_suggestions",),
 		}.items():
 			config[section] = {**config.get(section, {})}

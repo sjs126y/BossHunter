@@ -8,6 +8,7 @@ import { TagsInput } from '@/components/ui/tags-input'
 import { CityMultiSelect, type CityOption } from '@/components/config/CityMultiSelect'
 import { ResumeUploadSection } from '@/components/config/ResumeUploadSection'
 import { SendWindowsInput, sendWindowsError } from '@/components/config/SendWindowsInput'
+import { GreetingTemplatesEditor, greetingTemplatesError } from '@/components/config/GreetingTemplatesEditor'
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card'
 import { Save, RotateCcw, ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
 import { useState, useEffect, useRef } from 'react'
@@ -58,6 +59,9 @@ const BOSS_FILTER_OPTIONS = {
 export default function ConfigPage() {
   const { config, schema, loading, saving, dirty, error, message, updateConfig, saveConfig, resetConfig } = useConfig()
   const windowError = config ? sendWindowsError(config.throttle?.send_windows ?? ['09:00-16:00']) : null
+  const templateError = config && (config.profile?.ai_greeting_enabled ?? true) === false
+    ? greetingTemplatesError(config.profile?.greeting_templates)
+    : null
   const requestedSection = new URLSearchParams(window.location.search).get('section')
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>(() => ({
     profile: true,
@@ -301,11 +305,12 @@ export default function ConfigPage() {
           </div>
           <div className="flex items-center gap-2">
             <Button variant="ghost" size="sm" onClick={resetConfig}><RotateCcw className="w-3 h-3 mr-1" />重置</Button>
-            <Button data-tour="config-save" size="sm" onClick={saveConfig} disabled={saving || !dirty || !!windowError}><Save className="w-3 h-3 mr-1" />{saving ? '保存中...' : '保存'}</Button>
+            <Button data-tour="config-save" size="sm" onClick={saveConfig} disabled={saving || !dirty || !!windowError || !!templateError}><Save className="w-3 h-3 mr-1" />{saving ? '保存中...' : '保存'}</Button>
           </div>
         </div>
 
         {windowError && <p className="text-xs text-danger">发送时间窗口有误，请展开「反监测设置」修正后保存：{windowError}</p>}
+        {templateError && <p className="text-xs text-danger">分岗位招呼语有误，请展开「个人信息」修正后保存：{templateError}</p>}
 
         {/* Profile Section */}
         <SectionCard title="个人信息" sectionKey="profile" expanded={expandedSections} toggle={toggleSection}>
@@ -348,18 +353,27 @@ export default function ConfigPage() {
               />
             </div>
             {(config.profile?.ai_greeting_enabled ?? true) === false && (
-              <Field label="固定招呼语">
-                <textarea
-                  aria-label="固定招呼语"
-                  value={config.profile?.fixed_greeting || ''}
-                  onChange={e => updateConfig('profile.fixed_greeting', e.target.value)}
-                  placeholder="填写你希望使用的招呼语"
-                  rows={3}
-                  maxLength={300}
-                  className="w-full resize-y rounded-md border border-card-border bg-surface px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
-                />
-                <p className="mt-1 text-xs text-muted">保存后，新生成时原样使用，不调用 AI。已有文案保留，可逐条编辑。</p>
-              </Field>
+              <>
+                <Field label="分岗位招呼语（AI 自动判定标签）">
+                  <GreetingTemplatesEditor
+                    value={config.profile?.greeting_templates || []}
+                    onChange={value => updateConfig('profile.greeting_templates', value)}
+                  />
+                  <p className="mt-1 text-xs text-muted">关闭 AI 招呼语后，每个岗位会先由 AI 按标题和 JD 判定标签，再发送对应招呼语；无法归类时使用下面的固定招呼语。已有文案保留，可逐条编辑。</p>
+                </Field>
+                <Field label="兜底固定招呼语（可留空）">
+                  <textarea
+                    aria-label="固定招呼语"
+                    value={config.profile?.fixed_greeting || ''}
+                    onChange={e => updateConfig('profile.fixed_greeting', e.target.value)}
+                    placeholder="未配置标签时必填；配置了标签时，未命中标签的岗位使用这条"
+                    rows={3}
+                    maxLength={300}
+                    className="w-full resize-y rounded-md border border-card-border bg-surface px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
+                  />
+                  <p className="mt-1 text-xs text-muted">留空时，未命中标签的岗位改用第一个标签的招呼语。已有文案保留，可逐条编辑。</p>
+                </Field>
+              </>
             )}
             {(config.profile?.ai_greeting_enabled ?? true) && <Field label="招呼语偏好">
               <textarea
