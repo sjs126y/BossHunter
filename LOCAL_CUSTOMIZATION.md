@@ -19,6 +19,7 @@
 | `feat: 支持按 AI 判定标签选择固定招呼语` | 分岗位固定招呼语 + AI 标签分类 + UI 编辑 | `ai/greeter.py`、`config.py`、`web/config_schema.json`、`web/server.py`、`web/frontend/src/pages/ConfigPage.tsx`、`web/frontend/src/components/config/GreetingTemplatesEditor.tsx`、`tests/test_greeting_templates.py` |
 | `fix: 兼容 OpenCode Go 请求头与新版 Anthropic SDK` | OpenCode Go 必需请求头；代理环境下按 SDK 选择 httpx2/httpx 客户端 | `ai/credentials.py`、`tests/test_ai_credentials.py` |
 | `fix: 评分遇到临时 AI 断连自动重试` | 识别 httpx2/httpcore2 网络异常；评分临时断连自动重试 3 次 | `ai/credentials.py`、`ai/scorer.py`、`tests/test_scoring_retry.py` |
+| `feat: 岗位池支持跨页全选与安全的批量操作` | 岗位池“全选全部 N 条”（按当前筛选跨页）、批量投递自动跳过不符合条件岗位、回收站分批提交 | `web/server.py`、`web/frontend/src/hooks/useJobSearch.ts`、`web/frontend/src/pages/DashboardPage.tsx`、`DashboardPage.jobsPool.test.tsx`、`tests/test_web_api_routes.py` |
 
 ## 2. 本地定制功能说明
 
@@ -57,6 +58,14 @@
 - 实习时长与匹配度：没有独立的“实习时长硬过滤”配置字段；AI 评分（`ai/scorer.py`）读取完整简历（含“可随时到岗，实习 6 个月以上”）和完整 JD，在评分理由中核对每周到岗天数、可实习时长等要求，再由 `scoring.threshold: 71` 筛选。`profile.recruitment_type` 已从无效值“实习”改为系统支持的 `both`（原值在评分提示中会被当作“未填写”）。如果以后需要按具体时长做硬性过滤，要新增结构化配置字段并在采集/预筛层解析 JD 或 BOSS 卡片标签，不能直接复用 `allow_internship` 布尔值。
 - 分岗位招呼语 5 类：`Java 后端`、`AI Agent / 大模型应用`、`软件测试`、`IT 实施 / 运维 / 技术支持`、`数据分析 / AI 评测`；`ai_greeting_enabled: false` 仍为固定文案模式。`fixed_greeting` 为中性兜底（AI 返回 `other`、无法识别或分类接口异常时使用）。2026-12-17 用真实 AI 对 8 条示例岗位（Java 后端、Agent 开发、软件测试、ERP 实施、IT 运维、AI 大模型评测、数据分析、AI 产品经理）分类，全部符合预期（最后一条为 `other` → 兜底）。
 - 修改前备份在 `data/backups/config.yaml.bak-*-before-search-expand`（`data/` 不入 git）。
+
+### 2.5 岗位池跨页全选与批量操作
+
+- 岗位池工具栏在“选择本页”旁新增“全选全部 N 条”。点击后调用 `/api/jobs/search?...&ids_only=1`，按当前筛选条件（关键词、评分、薪资、状态、城市、学历、招聘类型、来源平台、采集时间）返回**全部**匹配岗位 ID，不受分页 `limit/offset` 限制；再次点击“取消全选”清空。所有筛选条件都与列表共用 `buildJobSearchParams`，避免两处参数漂移。
+- 切换筛选条件或保存配置会清空当前选择并中止未完成的全选请求；5 秒自动刷新列表不会清空选择。
+- 移入回收站：选中超过 500 条时前端按每批 500 条调用 `/api/jobs/soft-delete`，避免 `db._normalize_job_ids` 单次最多 1000 条的上限；确认框只弹一次。
+- BOSS 一键投递：岗位池调用 `/api/workbench/deliver` 时传 `only_eligible: true`。后端仅保留 BOSS 平台、状态为“待确认/已确认”、招呼语不处于待选择（`greeting_selection != 'pending'`）的岗位，并在响应中返回 `skipped_count`；若一个都不符合则返回 409 `code=no_deliverable_jobs`。不传该参数或传 `false` 时保持原有严格校验语义，旧调用方和既有测试不受影响。
+- 2026-12-17 验证：`tests/test_web_api_routes.py` 151 项通过（新增 `ids_only` 与 `only_eligible` 两项；顺带修正旧测试 `test_workbench_returns_today_and_cumulative_funnel_counts` 的夹具未写发送历史的问题）；前端 17 个测试文件 105 项通过（新增岗位池跨页全选/投递/移入回收站 3 项），`npm run build` 通过。后端和前端均已重启/重新构建，`http://127.0.0.1:8686` 已在提供新版本。
 
 ## 3. 不提交到 git 的本地文件
 

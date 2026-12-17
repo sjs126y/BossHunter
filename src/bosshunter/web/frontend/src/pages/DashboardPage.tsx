@@ -1,7 +1,7 @@
 import { OutsourcingBadge } from '@/components/jobs/OutsourcingBadge'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useDashboard, type CollectionProgress, type HistoryItem, type Job, type WorkbenchTask } from '@/hooks/useDashboard'
-import { useJobSearch, type JobSortKey, type JobSortOrder } from '@/hooks/useJobSearch'
+import { buildJobSearchParams, useJobSearch, type JobSortKey, type JobSortOrder } from '@/hooks/useJobSearch'
 import { Button } from '@/components/ui/button'
 import { START_ONBOARDING_EVENT } from '@/components/onboarding/OnboardingTour'
 import { JobsTable } from '@/components/dashboard/JobsTable'
@@ -1741,6 +1741,8 @@ function JobsPoolView({ updateJobStatus }: { updateJobStatus: (jobId: string, st
   const [page, setPage] = useState(0)
   const [filters, setFilters] = useState<JobFilters>({ ...EMPTY_JOB_FILTERS })
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [selectingAll, setSelectingAll] = useState(false)
+  const selectAllControllerRef = useRef<AbortController | null>(null)
   const [notice, setNotice] = useState('')
   const [blockedCompanies, setBlockedCompanies] = useState<string[]>([])
   const [blockingJobId, setBlockingJobId] = useState<string | null>(null)
@@ -1755,6 +1757,7 @@ function JobsPoolView({ updateJobStatus }: { updateJobStatus: (jobId: string, st
   const [recycleLoading, setRecycleLoading] = useState(false)
   const [permanentDeleteIds, setPermanentDeleteIds] = useState<string[]>([])
   const [permanentDeleteAcknowledged, setPermanentDeleteAcknowledged] = useState(false)
+  const debouncedQuery = useDebouncedValue(filters.query, 250)
   const { items, total, allTotal, cityOptions, loading, error, lastRefreshedAt: jobsRefreshedAt, refresh: refreshJobs } = useJobSearch(filters, page, pageSize, sortBy, sortOrder)
   const { workbench: deliveryWorkbench, error: progressError, refresh: refreshWorkbench } = useDashboard('workbench')
   const deliveryTask = deliveryWorkbench.task?.mode === 'deliver'
@@ -1777,6 +1780,8 @@ function JobsPoolView({ updateJobStatus }: { updateJobStatus: (jobId: string, st
     loadBlockedCompanies()
     const handleConfigSaved = () => {
       loadBlockedCompanies()
+      selectAllControllerRef.current?.abort()
+      setSelectingAll(false)
       setSelectedIds([])
       setPage(0)
       refreshJobs()
@@ -1790,18 +1795,56 @@ function JobsPoolView({ updateJobStatus }: { updateJobStatus: (jobId: string, st
 
   useEffect(() => {
     setPage(0)
-  }, [filters.query, filters.minScore, filters.salaryMin, filters.salaryMax, filters.status, filters.createdWithin, filters.sourcePlatform, filters.city, filters.education, filters.recruitmentType])
+    setSelectedIds([])
+    selectAllControllerRef.current?.abort()
+    setSelectingAll(false)
+  }, [debouncedQuery, filters.minScore, filters.salaryMin, filters.salaryMax, filters.status, filters.createdWithin, filters.sourcePlatform, filters.city, filters.education, filters.recruitmentType])
+
+  useEffect(() => () => selectAllControllerRef.current?.abort(), [])
 
   const toggleSelected = (jobId: string) => {
     setSelectedIds(previous => previous.includes(jobId) ? previous.filter(id => id !== jobId) : [...previous, jobId])
   }
 
   const allPageSelected = items.length > 0 && items.every(job => selectedIds.includes(job.id))
+  const allFilteredSelected = total > 0 && selectedIds.length === total
   const toggleCurrentPage = () => {
     const pageIds = new Set(items.map(job => job.id))
     setSelectedIds(previous => allPageSelected
       ? previous.filter(id => !pageIds.has(id))
       : [...new Set([...previous, ...pageIds])])
+  }
+
+  const selectAllFiltered = async () => {
+    if (!total || selectingAll) return
+    if (allFilteredSelected) {
+      setSelectedIds([])
+      return
+    }
+    selectAllControllerRef.current?.abort()
+    const controller = new AbortController()
+    selectAllControllerRef.current = controller
+    const timeout = window.setTimeout(() => controller.abort(), 15000)
+    setSelectingAll(true)
+    try {
+      const params = buildJobSearchParams(filters, debouncedQuery, 0, pageSize, sortBy, sortOrder, true)
+      const res = await fetch(`/api/jobs/search?${params.toString()}`, { cache: 'no-store', signal: controller.signal })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || '全选失败')
+      if (!Array.isArray(data.ids) || !data.ids.every((id: unknown) => typeof id === 'string')) throw new Error('全选响应格式无效')
+      if (controller.signal.aborted) return
+      setSelectedIds(data.ids)
+      setNotice(data.ids.length ? `已全选当前筛选结果 ${data.ids.length} 条岗位。` : '当前筛选结果为空，无法全选。')
+    } catch (cause) {
+      if (controller.signal.aborted) return
+      setNotice(cause instanceof Error ? cause.message : '全选失败')
+    } finally {
+      window.clearTimeout(timeout)
+      if (selectAllControllerRef.current === controller) {
+        selectAllControllerRef.current = null
+        setSelectingAll(false)
+      }
+    }
   }
 
   const changeSort = (nextSortBy: JobSortKey) => {
@@ -1863,11 +1906,19 @@ function JobsPoolView({ updateJobStatus }: { updateJobStatus: (jobId: string, st
   const softDelete = async (jobIds: string[]) => {
     if (!jobIds.length || !window.confirm(`确认将 ${jobIds.length} 个岗位移入回收站吗？岗位不会永久删除。`)) return
     try {
-      const result = await postJobAction('/api/jobs/soft-delete', { job_ids: jobIds, confirmed: true })
+      let affected = 0
+      const batchSize = 500
+      for (let start = 0; start < jobIds.length; start += batchSize) {
+        const result = await postJobAction('/api/jobs/soft-delete', {
+          job_ids: jobIds.slice(start, start + batchSize),
+          confirmed: true,
+        })
+        affected += Number(result.affected_count || 0)
+      }
       setSelectedIds(previous => previous.filter(id => !jobIds.includes(id)))
       refreshJobs()
       await loadRecycleBin()
-      setNotice(`已移入回收站 ${result.affected_count || 0} 条岗位。`)
+      setNotice(`已移入回收站 ${affected} 条岗位。`)
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : '移入回收站失败')
     }
@@ -1957,17 +2008,20 @@ function JobsPoolView({ updateJobStatus }: { updateJobStatus: (jobId: string, st
   const deliverSelectedJobs = async () => {
     if (!selectedIds.length) return
     const count = selectedIds.length
-    if (!window.confirm(`确认投递已选择的 ${count} 个岗位吗？仅 BOSS 岗位可进入发送队列，且仍受发送时间窗口和每日额度限制。`)) return
+    if (!window.confirm(`确认投递已选择的 ${count} 个岗位吗？仅 BOSS 平台、状态为“待确认/已确认”且招呼语已确认的岗位会进入发送队列，其余岗位会自动跳过；仍受发送时间窗口和每日额度限制。`)) return
     try {
-      const result = await postJobAction('/api/workbench/deliver', { job_ids: selectedIds })
+      const result = await postJobAction('/api/workbench/deliver', { job_ids: selectedIds, only_eligible: true })
       setSelectedIds([])
       refreshJobs()
+      const skipped = Number(result.skipped_count) || 0
+      const eligible = Math.max(count - skipped, 0)
+      const suffix = skipped > 0 ? `（已自动跳过 ${skipped} 个不符合投递条件的岗位）` : ''
       setNotice(
-        result.already_queued_count === count
-          ? `所选 ${count} 个岗位已在当前发送队列中。`
+        result.already_queued_count === eligible
+          ? `所选 ${eligible} 个岗位已在当前发送队列中。${suffix}`
           : result.queued_count
-            ? `已将 ${result.queued_count} 个岗位追加到当前发送队列。`
-            : `已确认投递 ${count} 个岗位，后端会按安全队列推进。`
+            ? `已将 ${result.queued_count} 个岗位追加到当前发送队列。${suffix}`
+            : `已确认投递 ${eligible} 个岗位，后端会按安全队列推进。${suffix}`
       )
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : '一键投递失败')
@@ -2153,6 +2207,9 @@ function JobsPoolView({ updateJobStatus }: { updateJobStatus: (jobId: string, st
       <div className="mb-4 flex flex-wrap items-center gap-2 text-xs">
         <Button variant="secondary" size="sm" disabled={!items.length} onClick={toggleCurrentPage}>
           {allPageSelected ? '取消选择本页' : '选择本页'}
+        </Button>
+        <Button variant="secondary" size="sm" disabled={!total || selectingAll} onClick={() => void selectAllFiltered()} title="选中当前筛选条件下的全部岗位（跨页）">
+          {selectingAll ? '正在全选…' : allFilteredSelected ? '取消全选' : `全选全部 ${total} 条`}
         </Button>
         <span className="rounded-full bg-secondary px-3 py-2 font-bold text-primary">已选择 {selectedIds.length} 条</span>
         {selectedIds.length > 0 && <Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>清空选择</Button>}

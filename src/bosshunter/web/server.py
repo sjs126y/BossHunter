@@ -1336,6 +1336,12 @@ def api_job_search():
 				filtered_rows.append(row)
 			rows = filtered_rows
 		total = len(rows)
+		if request.params.get("ids_only", "").strip().lower() in {"1", "true", "yes"}:
+			return _json_response({
+				"ids": [str(row["id"]) for row in rows],
+				"total": total,
+				"all_total": all_total,
+			})
 		return _json_response({
 			"items": [_serialize_job(row, config=config) for row in rows[offset:offset + limit]],
 			"total": total,
@@ -1929,6 +1935,7 @@ def api_workbench_deliver():
 		if not job_ids:
 			return _json_response({"error": "请选择要投递的岗位"}, 400)
 		direct_send = bool(body.get("direct_send"))
+		only_eligible = body.get("only_eligible") is True
 		if not direct_send:
 			from bosshunter.ai.greeter import greeting_config_error
 			if error := greeting_config_error(load_config(CONFIG_PATH)):
@@ -1950,6 +1957,27 @@ def api_workbench_deliver():
 				).fetchall()
 			finally:
 				validation_db.close()
+			allowed_statuses = {"ready", "approved", "error"} if direct_send else {"ready", "approved"}
+			skipped_count = 0
+			if only_eligible:
+				eligible_ids = [
+					str(row["id"])
+					for row in platform_rows
+					if platform_supports(str(row["source_platform"] or "boss"), "deliver")
+					and str(row["status"] or "") in allowed_statuses
+					and str(row["greeting_selection"] or "") != "pending"
+					and (not direct_send or bool(str(row["greeting"] or "").strip()))
+				]
+				skipped_count = len(job_ids) - len(eligible_ids)
+				if not eligible_ids:
+					return _json_response({
+						"error": "所选岗位中没有可投递的岗位（需为 BOSS 岗位、状态为待确认或已确认，且招呼语不处于待选择状态）",
+						"code": "no_deliverable_jobs",
+						"skipped_count": skipped_count,
+					}, 409)
+				job_ids = eligible_ids
+				eligible_set = set(eligible_ids)
+				platform_rows = [row for row in platform_rows if str(row["id"]) in eligible_set]
 			invalid_ids = [job_id for job_id in job_ids if job_id not in active_ids]
 			if invalid_ids:
 				return _json_response({"error": "所选岗位不存在或已进入回收站", "invalid_ids": invalid_ids}, 409)
@@ -1975,7 +2003,6 @@ def api_workbench_deliver():
 					"code": "greeting_review_required",
 					"invalid_ids": pending_review_ids,
 				}, 409)
-			allowed_statuses = {"ready", "approved", "error"} if direct_send else {"ready", "approved"}
 			completed_statuses = {"sent", "replied", "resume_sent", "needs_resume", "follow_up_sent"}
 			already_sent_ids = {
 				str(row["id"])
@@ -2068,7 +2095,7 @@ def api_workbench_deliver():
 				db.close()
 
 			if queued_payload is not None:
-				return _json_response(queued_payload)
+				return _json_response({**queued_payload, "skipped_count": skipped_count} if only_eligible else queued_payload)
 
 			if waiting_task:
 				waiting_task.context["confirmed_job_ids"] = job_ids
@@ -2076,16 +2103,16 @@ def api_workbench_deliver():
 				confirmation_event = waiting_task.context.get("confirmation_event")
 				if isinstance(confirmation_event, Event):
 					confirmation_event.set()
-				return _json_response(waiting_task.snapshot())
+				payload = waiting_task.snapshot()
+				return _json_response({**payload, "skipped_count": skipped_count} if only_eligible else payload)
 
 			if monitoring_task:
-				return _json_response(
-					_queue_monitor_delivery(
-						monitoring_task,
-						job_ids,
-						direct_send=direct_send,
-					)
+				payload = _queue_monitor_delivery(
+					monitoring_task,
+					job_ids,
+					direct_send=direct_send,
 				)
+				return _json_response({**payload, "skipped_count": skipped_count} if only_eligible else payload)
 
 			deliver_options = {"_workbench_job_ids": job_ids}
 			if direct_send:
@@ -2094,7 +2121,7 @@ def api_workbench_deliver():
 				# move the job back into greeting review.
 				deliver_options["_workbench_skip_greeting"] = True
 			task = task_runner.start("deliver", _task_config(deliver_options))
-			return _json_response(task)
+			return _json_response({**task, "skipped_count": skipped_count} if only_eligible else task)
 	except TaskAlreadyRunningError as e:
 		return _json_response({"error": str(e)}, 409)
 	except Exception as e:

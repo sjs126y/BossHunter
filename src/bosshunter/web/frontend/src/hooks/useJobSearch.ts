@@ -14,6 +14,35 @@ interface JobSearchResponse {
 export type JobSortKey = 'salary' | 'education' | 'score' | 'status' | 'hr_active' | 'created_at'
 export type JobSortOrder = 'asc' | 'desc'
 
+export function buildJobSearchParams(
+  filters: JobFilters,
+  query: string,
+  page: number,
+  pageSize: number,
+  sortBy: JobSortKey = 'created_at',
+  sortOrder: JobSortOrder = 'desc',
+  idsOnly = false,
+) {
+  const params = new URLSearchParams({
+    limit: String(pageSize),
+    offset: String(page * pageSize),
+  })
+  if (query.trim()) params.set('q', query.trim())
+  if (filters.minScore) params.set('min_score', filters.minScore)
+  if (filters.salaryMin) params.set('salary_min', filters.salaryMin)
+  if (filters.salaryMax) params.set('salary_max', filters.salaryMax)
+  filters.status.forEach(value => params.append('status', value))
+  if (filters.createdWithin) params.set('created_within', filters.createdWithin)
+  filters.sourcePlatform.forEach(value => params.append('source_platform', value))
+  filters.city.forEach(value => params.append('city', value))
+  filters.education.forEach(value => params.append('education', value))
+  filters.recruitmentType.forEach(value => params.append('recruitment_type', value))
+  params.set('sort_by', sortBy)
+  params.set('sort_order', sortOrder)
+  if (idsOnly) params.set('ids_only', '1')
+  return params
+}
+
 export function useJobSearch(
   filters: JobFilters,
   page: number,
@@ -41,22 +70,7 @@ export function useJobSearch(
       return
     }
 
-    const params = new URLSearchParams({
-      limit: String(pageSize),
-      offset: String(page * pageSize),
-    })
-    if (debouncedQuery.trim()) params.set('q', debouncedQuery.trim())
-    if (filters.minScore) params.set('min_score', filters.minScore)
-    if (filters.salaryMin) params.set('salary_min', filters.salaryMin)
-    if (filters.salaryMax) params.set('salary_max', filters.salaryMax)
-    filters.status.forEach(value => params.append('status', value))
-    if (filters.createdWithin) params.set('created_within', filters.createdWithin)
-    filters.sourcePlatform.forEach(value => params.append('source_platform', value))
-    filters.city.forEach(value => params.append('city', value))
-    filters.education.forEach(value => params.append('education', value))
-    filters.recruitmentType.forEach(value => params.append('recruitment_type', value))
-    params.set('sort_by', sortBy)
-    params.set('sort_order', sortOrder)
+    const params = buildJobSearchParams(filters, debouncedQuery, page, pageSize, sortBy, sortOrder)
 
     let disposed = false
     let activeController: AbortController | null = null

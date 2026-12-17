@@ -1526,6 +1526,8 @@ class WebApiRouteTests(unittest.TestCase):
                     insert_job(db, _job(job_id))
                     update_job_score(db, job_id, 80, "匹配")
                     update_job_status(db, job_id, job_status)
+                    if job_id == "today-sent":
+                        add_history(db, job_id, "sent", "测试发送事件")
                     db.execute(
                         "UPDATE jobs SET created_at = ? WHERE id = ?",
                         (created_at.strftime("%Y-%m-%d %H:%M:%S"), job_id),
@@ -4989,6 +4991,112 @@ class WebApiRouteTests(unittest.TestCase):
                         self.assertIsNotNone(row["deleted_at"])
                 finally:
                     db.close()
+
+    def test_job_search_ids_only_returns_all_filtered_ids_ignoring_pagination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            config_path = base_dir / "config.yaml"
+            config_path.write_text(yaml.safe_dump({"profile": {"blocked_companies": ["Blocked"]}}))
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                for job_id, company, score, status_value in (
+                    ("visible-ready-high", "Visible A", 90, "ready"),
+                    ("visible-ready-low", "Visible B", 80, "ready"),
+                    ("visible-pending", "Visible C", 70, "pending"),
+                    ("blocked-ready", "Blocked Technology", 99, "ready"),
+                ):
+                    insert_job(db, {**_job(job_id), "company": company})
+                    update_job_score(db, job_id, score, "匹配")
+                    update_job_status(db, job_id, status_value)
+                insert_job(db, _job("deleted-ready"))
+                update_job_score(db, "deleted-ready", 95, "匹配")
+                update_job_status(db, "deleted-ready", "ready")
+                db.execute("UPDATE jobs SET deleted_at = datetime('now') WHERE id = 'deleted-ready'")
+                db.commit()
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            status, _, body = self._request(
+                "/api/jobs/search?status=ready&sort_by=score&limit=1&offset=1&ids_only=1"
+            )
+
+        self.assertTrue(status.startswith("200"), body)
+        payload = json.loads(body)
+        self.assertEqual(payload["ids"], ["visible-ready-high", "visible-ready-low"])
+        self.assertEqual(payload["total"], 2)
+        self.assertEqual(payload["all_total"], 3)
+        self.assertNotIn("items", payload)
+
+    def test_web_api_deliver_only_eligible_skips_non_deliverable_selected_jobs(self):
+        active_task = WorkbenchTask(id="active-eligible-delivery", mode="deliver", label="确认投递")
+        active_task.context.update({
+            "delivering": True,
+            "delivery_queue_lock": Lock(),
+            "delivery_scheduled_ids": set(),
+            "pending_deliveries": [],
+        })
+        runner = WorkbenchTaskRunner()
+        runner._tasks[active_task.id] = active_task
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            db = get_db(base_dir / "data" / "bosshunter.db")
+            try:
+                for job_id, status_value in (
+                    ("eligible-ready", "ready"),
+                    ("skip-pending", "pending"),
+                    ("skip-filtered", "filtered"),
+                ):
+                    insert_job(db, _job(job_id))
+                    update_job_status(db, job_id, status_value)
+                    update_job_greeting(db, job_id, f"{job_id} 招呼语")
+                insert_job(db, _job("skip-review"))
+                update_job_status(db, "skip-review", "ready")
+                saved = save_generated_greeting_preview(
+                    db,
+                    "skip-review",
+                    original="原文",
+                    optimized="优化版",
+                    style_issues=[],
+                    selected_greeting="原文",
+                    selection="pending",
+                )
+                self.assertTrue(saved)
+                insert_job(db, {**_job("skip-external"), "source_platform": "51job", "source_job_id": "skip-external"})
+                update_job_status(db, "skip-external", "ready")
+            finally:
+                db.close()
+            server.set_base_dir(base_dir)
+
+            with patch.object(server, "task_runner", runner):
+                status, _, body = self._request(
+                    "/api/workbench/deliver",
+                    method="POST",
+                    json_body={
+                        "job_ids": ["eligible-ready", "skip-pending", "skip-filtered", "skip-review", "skip-external"],
+                        "only_eligible": True,
+                    },
+                )
+                no_eligible_status, _, no_eligible_body = self._request(
+                    "/api/workbench/deliver",
+                    method="POST",
+                    json_body={"job_ids": ["skip-pending", "skip-filtered"], "only_eligible": True},
+                )
+
+        self.assertTrue(status.startswith("200"), body)
+        payload = json.loads(body)
+        self.assertEqual(payload["id"], "active-eligible-delivery")
+        self.assertEqual(payload["queued_count"], 1)
+        self.assertEqual(payload["already_queued_count"], 0)
+        self.assertEqual(payload["skipped_count"], 4)
+        self.assertEqual(active_task.context["pending_deliveries"], [
+            {"job_ids": ["eligible-ready"], "direct_send": False},
+        ])
+        self.assertTrue(no_eligible_status.startswith("409"), no_eligible_body)
+        no_eligible = json.loads(no_eligible_body)
+        self.assertEqual(no_eligible["code"], "no_deliverable_jobs")
+        self.assertEqual(no_eligible["skipped_count"], 2)
 
 
 if __name__ == "__main__":
