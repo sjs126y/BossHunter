@@ -26,6 +26,7 @@ from bosshunter.db import (
     insert_job,
     save_generated_greeting_preview,
     mark_existing_greeting_ready,
+    record_ai_usage,
     reject_jobs,
     save_generated_greeting,
     update_job_greeting,
@@ -5097,6 +5098,44 @@ class WebApiRouteTests(unittest.TestCase):
         no_eligible = json.loads(no_eligible_body)
         self.assertEqual(no_eligible["code"], "no_deliverable_jobs")
         self.assertEqual(no_eligible["skipped_count"], 2)
+
+    def test_workbench_reports_task_and_today_ai_token_usage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            server.set_base_dir(base_dir)
+            db_path = server.DATA_DIR / "bosshunter.db"
+            record_ai_usage(
+                db_path, task_id="score-usage-task", purpose="scoring", provider="anthropic", model="test-model",
+                input_tokens=400, output_tokens=20, cached_input_tokens=300, cache_creation_input_tokens=0,
+            )
+            record_ai_usage(
+                db_path, task_id="score-usage-task", purpose="scoring", provider="anthropic", model="test-model",
+                input_tokens=550, output_tokens=80, cached_input_tokens=100, cache_creation_input_tokens=50,
+            )
+            record_ai_usage(
+                db_path, task_id="older-task", purpose="greeting", provider="anthropic", model="test-model",
+                input_tokens=1000, output_tokens=100,
+            )
+            with patch.object(server.task_runner, "status", return_value={
+                "active": {"id": "score-usage-task"},
+                "last_task": {"id": "score-usage-task"},
+                "tasks": [],
+            }):
+                status, _, body = self._request("/api/workbench")
+
+        self.assertTrue(status.startswith("200"), body)
+        payload = json.loads(body)
+        self.assertEqual(payload["ai_usage"]["task"], {
+            "requests": 2,
+            "input_tokens": 950,
+            "output_tokens": 100,
+            "cached_input_tokens": 400,
+            "cache_creation_input_tokens": 50,
+            "total_tokens": 1050,
+            "cache_hit_rate": 42.1,
+        })
+        self.assertEqual(payload["ai_usage"]["today"]["requests"], 3)
+        self.assertEqual(payload["ai_usage"]["today"]["input_tokens"], 1950)
 
 
 if __name__ == "__main__":

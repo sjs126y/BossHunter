@@ -179,6 +179,7 @@ def _init_tables(conn: sqlite3.Connection) -> None:
     _init_collection_runs(conn)
     _init_collect_progress(conn)
     _init_score_traces(conn)
+    _init_ai_usage(conn)
 
 
 def migration_applied(conn: sqlite3.Connection, name: str) -> bool:
@@ -1388,6 +1389,32 @@ def _init_score_traces(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _init_ai_usage(conn: sqlite3.Connection) -> None:
+    """Create the AI token usage ledger; existing databases get it via migration."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS ai_usage_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            task_id TEXT,
+            purpose TEXT,
+            provider TEXT,
+            model TEXT,
+            input_tokens INTEGER NOT NULL DEFAULT 0,
+            output_tokens INTEGER NOT NULL DEFAULT 0,
+            cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+            total_tokens INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_usage_events_task
+            ON ai_usage_events(task_id);
+        CREATE INDEX IF NOT EXISTS idx_ai_usage_events_created
+            ON ai_usage_events(created_at);
+        """
+    )
+    conn.commit()
+
+
 def update_job_quick_score(conn: sqlite3.Connection, job_id: str, quick_score: int) -> None:
     """Update job quick (pre-filter) score."""
     conn.execute(
@@ -1839,6 +1866,119 @@ def upsert_page_progress(conn: sqlite3.Connection, source: str, city: str, keywo
         (source, city, keyword, int(page or 0)),
     )
     conn.commit()
+
+
+def record_ai_usage(
+    db_path: Path | str | None,
+    *,
+    task_id: str = "",
+    purpose: str = "general",
+    provider: str = "",
+    model: str = "",
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+    cached_input_tokens: int = 0,
+    cache_creation_input_tokens: int = 0,
+) -> bool:
+    """Persist one completed AI call's normalized token usage.
+
+    The ledger is deliberately best-effort: a monitoring failure must never
+    abort scoring or sending.  ``input_tokens`` is the total input count,
+    including cached input and cache writes, so cache hit rate is meaningful.
+    """
+    path = Path(db_path) if db_path else DB_PATH
+    values = {
+        "task_id": str(task_id or ""),
+        "purpose": str(purpose or "general")[:60],
+        "provider": str(provider or "")[:40],
+        "model": str(model or "")[:120],
+        "input_tokens": max(int(input_tokens or 0), 0),
+        "output_tokens": max(int(output_tokens or 0), 0),
+        "cached_input_tokens": max(int(cached_input_tokens or 0), 0),
+        "cache_creation_input_tokens": max(int(cache_creation_input_tokens or 0), 0),
+    }
+    values["total_tokens"] = values["input_tokens"] + values["output_tokens"]
+    if not any(values[key] for key in ("input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens")):
+        return False
+    conn = sqlite3.connect(str(path), timeout=10)
+    try:
+        conn.execute("PRAGMA busy_timeout=10000")
+        try:
+            conn.execute(
+                """
+                INSERT INTO ai_usage_events (
+                    task_id, purpose, provider, model, input_tokens, output_tokens,
+                    cached_input_tokens, cache_creation_input_tokens, total_tokens
+                ) VALUES (
+                    :task_id, :purpose, :provider, :model, :input_tokens, :output_tokens,
+                    :cached_input_tokens, :cache_creation_input_tokens, :total_tokens
+                )
+                """,
+                values,
+            )
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc).lower():
+                raise
+            _init_ai_usage(conn)
+            conn.execute(
+                """
+                INSERT INTO ai_usage_events (
+                    task_id, purpose, provider, model, input_tokens, output_tokens,
+                    cached_input_tokens, cache_creation_input_tokens, total_tokens
+                ) VALUES (
+                    :task_id, :purpose, :provider, :model, :input_tokens, :output_tokens,
+                    :cached_input_tokens, :cache_creation_input_tokens, :total_tokens
+                )
+                """,
+                values,
+            )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def get_ai_usage_summary(
+    conn: sqlite3.Connection,
+    *,
+    task_id: str | None = None,
+    today: bool = False,
+) -> dict[str, Any]:
+    """Return aggregated token usage for one task or the local calendar day."""
+    conditions: list[str] = []
+    params: list[Any] = []
+    if task_id:
+        conditions.append("task_id = ?")
+        params.append(str(task_id))
+    if today:
+        conditions.append("datetime(created_at, 'localtime') >= datetime('now', 'localtime', 'start of day')")
+    where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+    row = conn.execute(
+        f"""
+        SELECT COUNT(*) AS requests,
+               COALESCE(SUM(input_tokens), 0) AS input_tokens,
+               COALESCE(SUM(output_tokens), 0) AS output_tokens,
+               COALESCE(SUM(cached_input_tokens), 0) AS cached_input_tokens,
+               COALESCE(SUM(cache_creation_input_tokens), 0) AS cache_creation_input_tokens,
+               COALESCE(SUM(total_tokens), 0) AS total_tokens
+        FROM ai_usage_events{where}
+        """,
+        params,
+    ).fetchone()
+    summary = {
+        "requests": int(row["requests"] or 0),
+        "input_tokens": int(row["input_tokens"] or 0),
+        "output_tokens": int(row["output_tokens"] or 0),
+        "cached_input_tokens": int(row["cached_input_tokens"] or 0),
+        "cache_creation_input_tokens": int(row["cache_creation_input_tokens"] or 0),
+        "total_tokens": int(row["total_tokens"] or 0),
+    }
+    summary["cache_hit_rate"] = (
+        round(summary["cached_input_tokens"] * 100 / summary["input_tokens"], 1)
+        if summary["input_tokens"] > 0
+        else None
+    )
+    return summary
 
 
 def get_page_progress(

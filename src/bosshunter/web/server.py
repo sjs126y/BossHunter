@@ -49,6 +49,7 @@ from bosshunter.db import (
 	JobManualSentConflictError,
 	add_history,
 	count_unresolved_monitor_items,
+	get_ai_usage_summary,
 	get_active_platform_safety_lock,
 	get_daily_activity,
 	get_db,
@@ -401,6 +402,7 @@ def _preflight_messages(mode: str, config: dict, options: dict | None = None) ->
 def _task_config(extra: dict | None = None) -> dict:
 	config = load_config(CONFIG_PATH)
 	config["_workbench_live_greeting_settings"] = True
+	config["_usage_db_path"] = str(DATA_DIR / "bosshunter.db")
 	if extra:
 		config.update(extra)
 	return config
@@ -1514,6 +1516,12 @@ def api_workbench():
 		).fetchone()
 		today_sent = int(today_sent_row["cnt"] if today_sent_row else 0)
 		status = task_runner.status()
+		usage_task = status["active"] or status["last_task"]
+		usage_task_id = str((usage_task or {}).get("id") or "")
+		ai_usage = {
+			"task": get_ai_usage_summary(db, task_id=usage_task_id or "__no_task__"),
+			"today": get_ai_usage_summary(db, today=True),
+		}
 		return _json_response({
 			"funnel": get_funnel_stats(db),
 			"funnel_today": get_funnel_stats(db, today=True),
@@ -1542,6 +1550,7 @@ def api_workbench():
 			},
 			"task": status["active"],
 			"last_task": status["last_task"],
+			"ai_usage": ai_usage,
 		})
 	finally:
 		db.close()

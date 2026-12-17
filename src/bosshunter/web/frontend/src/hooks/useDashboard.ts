@@ -112,6 +112,21 @@ export interface CollectionProgress {
   collected_job_ids?: string[]
 }
 
+export interface AiUsageSummary {
+  requests: number
+  input_tokens: number
+  output_tokens: number
+  cached_input_tokens: number
+  cache_creation_input_tokens: number
+  total_tokens: number
+  cache_hit_rate: number | null
+}
+
+export interface AiUsageData {
+  task: AiUsageSummary
+  today: AiUsageSummary
+}
+
 interface WorkbenchData {
   funnel: FunnelData
   funnel_today: FunnelData
@@ -122,6 +137,7 @@ interface WorkbenchData {
   send_quota: { daily_limit: number; sent: number; remaining: number; exhausted: boolean }
   task: WorkbenchTask | null
   last_task: WorkbenchTask | null
+  ai_usage?: AiUsageData
 }
 
 interface HistoryDetailPayload {

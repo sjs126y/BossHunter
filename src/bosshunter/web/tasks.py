@@ -188,6 +188,8 @@ class WorkbenchTaskRunner:
 
     def _run(self, task: WorkbenchTask, config: dict) -> None:
         try:
+            if isinstance(config, dict):
+                config.setdefault("_usage_task_id", task.id)
             executor = self._executors.get(task.mode)
             if executor:
                 with browser_execution() if task.mode in {"full", "collect", "monitor", "deliver"} else nullcontext():

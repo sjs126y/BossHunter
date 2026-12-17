@@ -982,7 +982,7 @@ export default function DashboardPage({ view = 'workbench' }: DashboardPageProps
                 )}
                 {visibleTask.deadline_at && <span className="text-muted">截止 {new Date(visibleTask.deadline_at).toLocaleString('zh-CN', { hour12: false })}</span>}
               </div>
-              <TaskScoringProgress task={visibleTask} />
+              <TaskScoringProgress task={visibleTask} aiUsage={workbench.ai_usage?.task} />
               {(hasStageDetails || detailMetrics.length > 0) && (
                 <details className="group mt-2 border-t border-card-border/60 pt-2 text-xs">
                   <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-muted hover:text-foreground [&::-webkit-details-marker]:hidden">
@@ -2225,7 +2225,7 @@ function JobsPoolView({ updateJobStatus }: { updateJobStatus: (jobId: string, st
       </div>
       {notice && <div className="mb-4 rounded-xl bg-secondary px-4 py-3 text-sm text-primary">{notice}</div>}
       <div className="mb-4">
-        <TaskScoringProgress task={deliveryWorkbench.task || deliveryWorkbench.last_task} />
+        <TaskScoringProgress task={deliveryWorkbench.task || deliveryWorkbench.last_task} aiUsage={deliveryWorkbench.ai_usage?.task} />
         <p className="mt-2 text-xs text-muted">
           岗位与评分进度每 5 秒自动刷新；每完成一个岗位后更新评分计数。
           {jobsRefreshedAt && ` 岗位更新于 ${jobsRefreshedAt.toLocaleTimeString('zh-CN', { hour12: false })}`}

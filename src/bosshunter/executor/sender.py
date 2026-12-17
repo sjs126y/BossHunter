@@ -382,7 +382,16 @@ def _handle_greet_popup(
     if _is_preset_greeting_popup(state):
         if window_checker and not window_checker.is_active():
             return {"success": False, "error": "outside_window", "skip_backoff": True}
-        return _confirm_preset_greeting(target_id)
+        # Never auto-confirm BOSS's preset greeting here: confirming sends the
+        # platform's own text and opens the conversation, after which the normal
+        # flow sends our configured greeting as a second message to the same HR.
+        # Stop the job instead and leave the choice to the user.
+        return {
+            "success": False,
+            "error": "platform_preset_greeting_requires_manual",
+            "history_detail": "检测到 BOSS 平台预设招呼语弹窗：自动确认会先发送平台文案，导致与自定义招呼语重复；已停止发送，请在 BOSS 中人工处理后重试",
+            "skip_backoff": True,
+        }
     if state.get("kind") == "startchat_dialog":
         if click_result and _navigate_to_chat_redirect(target_id, click_result):
             return {"success": True, "action": "startchat_redirected"}

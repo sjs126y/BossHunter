@@ -1,8 +1,9 @@
-import type { WorkbenchTask } from '@/hooks/useDashboard'
+import type { AiUsageSummary, WorkbenchTask } from '@/hooks/useDashboard'
 
 interface ScoringProgressProps {
   metrics?: Record<string, number | string>
   status: string
+  aiUsage?: AiUsageSummary | null
 }
 
 function count(value: number | string | undefined): number {
@@ -10,8 +11,12 @@ function count(value: number | string | undefined): number {
   return Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : 0
 }
 
+function tokens(value: number | undefined) {
+  return count(value).toLocaleString('zh-CN')
+}
+
 /** Counts processed jobs, including filtered and failed jobs, rather than API requests. */
-export function ScoringProgress({ metrics, status }: ScoringProgressProps) {
+export function ScoringProgress({ metrics, status, aiUsage }: ScoringProgressProps) {
   const total = count(metrics?.ai_total)
   const completed = total > 0 ? Math.min(count(metrics?.ai_completed), total) : 0
   const percent = total > 0 ? Math.floor(completed * 100 / total) : undefined
@@ -49,12 +54,27 @@ export function ScoringProgress({ metrics, status }: ScoringProgressProps) {
         <span className={count(metrics?.ai_failed) > 0 ? 'text-danger' : undefined}>失败 {count(metrics?.ai_failed)}</span>
         <span>按岗位计数，重试不重复计入；恢复任务后显示本轮剩余岗位的进度。</span>
       </div>
+      {aiUsage && (
+        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 border-t border-card-border/60 pt-2 text-xs text-muted" aria-label="AI Token 用量">
+          {count(aiUsage.requests) > 0 ? (
+            <>
+              <span>输入（含缓存） <strong className="font-semibold tabular-nums text-foreground">{tokens(aiUsage.input_tokens)}</strong></span>
+              <span>输出 <strong className="font-semibold tabular-nums text-foreground">{tokens(aiUsage.output_tokens)}</strong></span>
+              <span>缓存命中 <strong className="font-semibold tabular-nums text-foreground">{tokens(aiUsage.cached_input_tokens)}</strong>{aiUsage.cache_hit_rate !== null && aiUsage.cache_hit_rate !== undefined ? `（${Number(aiUsage.cache_hit_rate).toFixed(1)}%）` : ''}</span>
+              {count(aiUsage.cache_creation_input_tokens) > 0 && <span>缓存写入 <strong className="font-semibold tabular-nums text-foreground">{tokens(aiUsage.cache_creation_input_tokens)}</strong></span>}
+              <span>合计 <strong className="font-semibold tabular-nums text-foreground">{tokens(aiUsage.total_tokens)}</strong> · {count(aiUsage.requests)} 次模型调用</span>
+            </>
+          ) : (
+            <span>{['running', 'stopping'].includes(status) ? '等待首个 AI 响应的用量数据…' : '本次任务暂无 Token 用量记录'}</span>
+          )}
+        </div>
+      )}
     </section>
   )
 }
 
-export function TaskScoringProgress({ task }: { task: WorkbenchTask | null }) {
+export function TaskScoringProgress({ task, aiUsage }: { task: WorkbenchTask | null; aiUsage?: AiUsageSummary | null }) {
   if (!task || (task.mode !== 'score' && task.mode !== 'rescore'
     && task.metrics?.ai_total === undefined && task.progress?.outcome !== 'scoring')) return null
-  return <ScoringProgress metrics={task.metrics} status={task.status} />
+  return <ScoringProgress metrics={task.metrics} status={task.status} aiUsage={aiUsage} />
 }

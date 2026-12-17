@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import { ScoringProgress } from './ScoringProgress'
 
 afterEach(cleanup)
@@ -39,5 +39,42 @@ describe('ScoringProgress', () => {
     render(<ScoringProgress status={status} metrics={{ ai_total: 10, ai_completed: 4 }} />)
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('40')
     expect(screen.getByRole('progressbar').getAttribute('aria-valuetext')).not.toContain('评分中')
+  })
+
+  it('shows live token totals, cache hits and cache hit rate', () => {
+    render(
+      <ScoringProgress
+        status="running"
+        metrics={{ ai_total: 10, ai_completed: 3 }}
+        aiUsage={{
+          requests: 4, input_tokens: 12000, output_tokens: 800,
+          cached_input_tokens: 3000, cache_creation_input_tokens: 500,
+          total_tokens: 12800, cache_hit_rate: 25,
+        }}
+      />,
+    )
+    const usage = screen.getByLabelText('AI Token 用量')
+    expect(within(usage).getByText('12,000')).toBeTruthy()
+    expect(within(usage).getByText('800')).toBeTruthy()
+    expect(within(usage).getByText('3,000')).toBeTruthy()
+    expect(usage.textContent).toContain('（25.0%）')
+    expect(within(usage).getByText('500')).toBeTruthy()
+    expect(within(usage).getByText('12,800')).toBeTruthy()
+    expect(usage.textContent).toContain('4 次模型调用')
+  })
+
+  it('shows a waiting message before the first usage record arrives', () => {
+    render(
+      <ScoringProgress
+        status="running"
+        metrics={{ ai_total: 10, ai_completed: 0 }}
+        aiUsage={{
+          requests: 0, input_tokens: 0, output_tokens: 0,
+          cached_input_tokens: 0, cache_creation_input_tokens: 0,
+          total_tokens: 0, cache_hit_rate: null,
+        }}
+      />,
+    )
+    expect(screen.getByLabelText('AI Token 用量').textContent).toContain('等待首个 AI 响应的用量数据')
   })
 })

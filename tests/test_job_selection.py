@@ -296,7 +296,7 @@ class JobSelectionTests(unittest.TestCase):
         self.assertTrue(result["verified_from_chat_list"])
         close_tab.assert_called_once_with("target-1")
 
-    def test_send_greeting_uses_original_flow_when_platform_preset_is_enabled(self):
+    def test_send_greeting_stops_on_platform_preset_popup_to_avoid_duplicate_messages(self):
         job = {
             "id": "preset-popup",
             "company": "Example",
@@ -318,21 +318,15 @@ class JobSelectionTests(unittest.TestCase):
              patch(
                  "bosshunter.executor.sender._wait_for_chat_page",
                  return_value={"success": True, "target_id": "target-1"},
-             ), \
+             ) as wait_for_chat, \
              patch(
                  "bosshunter.executor.sender._message_delivery_state",
-                 side_effect=["missing", "delivered", "delivered"],
-             ), \
-             patch(
-                 "bosshunter.executor.sender._fill_chat_input",
-                 return_value={"success": True, "disabled": False},
-             ) as fill_input, \
+             ) as delivery_state, \
              patch(
                  "bosshunter.executor.sender._submit_chat_message_background",
                  return_value={"success": True, "action": "chat_submitted_background"},
              ) as background_submit, \
-             patch("bosshunter.executor.sender.click_at", return_value=True), \
-             patch("bosshunter.executor.sender.close_tab"), \
+             patch("bosshunter.executor.sender.close_tab") as close_tab, \
              patch("bosshunter.executor.sender.time.sleep"):
             result, target_id = _send_greeting_once(
                 job,
@@ -340,12 +334,15 @@ class JobSelectionTests(unittest.TestCase):
                 {"browse_before_greet": False},
             )
 
-        self.assertIsNone(target_id)
-        self.assertTrue(result["success"])
-        self.assertTrue(result["verified"])
-        confirm_preset.assert_called_once_with("target-1")
-        background_submit.assert_called_once()
-        fill_input.assert_not_called()
+        self.assertEqual(target_id, "target-1")
+        self.assertEqual(result["error"], "platform_preset_greeting_requires_manual")
+        self.assertFalse(result["success"])
+        self.assertIn("重复", result["history_detail"])
+        confirm_preset.assert_not_called()
+        wait_for_chat.assert_not_called()
+        delivery_state.assert_not_called()
+        background_submit.assert_not_called()
+        close_tab.assert_not_called()
 
     def test_send_greeting_redirects_first_contact_and_uses_background_chat_submit(self):
         job = {

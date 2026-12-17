@@ -20,6 +20,7 @@
 | `fix: 兼容 OpenCode Go 请求头与新版 Anthropic SDK` | OpenCode Go 必需请求头；代理环境下按 SDK 选择 httpx2/httpx 客户端 | `ai/credentials.py`、`tests/test_ai_credentials.py` |
 | `fix: 评分遇到临时 AI 断连自动重试` | 识别 httpx2/httpcore2 网络异常；评分临时断连自动重试 3 次 | `ai/credentials.py`、`ai/scorer.py`、`tests/test_scoring_retry.py` |
 | `feat: 岗位池支持跨页全选与安全的批量操作` | 岗位池“全选全部 N 条”（按当前筛选跨页）、批量投递自动跳过不符合条件岗位、回收站分批提交 | `web/server.py`、`web/frontend/src/hooks/useJobSearch.ts`、`web/frontend/src/pages/DashboardPage.tsx`、`DashboardPage.jobsPool.test.tsx`、`tests/test_web_api_routes.py` |
+| `feat: 监视 AI Token 用量并修复平台预设招呼语重复发送` | 记录每次模型调用的输入/输出/缓存命中/缓存写入并按任务汇总；平台预设弹窗不再自动确认 | `ai/credentials.py`、`db.py`、`web/server.py`、`web/tasks.py`、`executor/sender.py`、`ScoringProgress.tsx`、`useDashboard.ts`、相关测试 |
 
 ## 2. 本地定制功能说明
 
@@ -66,6 +67,20 @@
 - 移入回收站：选中超过 500 条时前端按每批 500 条调用 `/api/jobs/soft-delete`，避免 `db._normalize_job_ids` 单次最多 1000 条的上限；确认框只弹一次。
 - BOSS 一键投递：岗位池调用 `/api/workbench/deliver` 时传 `only_eligible: true`。后端仅保留 BOSS 平台、状态为“待确认/已确认”、招呼语不处于待选择（`greeting_selection != 'pending'`）的岗位，并在响应中返回 `skipped_count`；若一个都不符合则返回 409 `code=no_deliverable_jobs`。不传该参数或传 `false` 时保持原有严格校验语义，旧调用方和既有测试不受影响。
 - 2026-12-17 验证：`tests/test_web_api_routes.py` 151 项通过（新增 `ids_only` 与 `only_eligible` 两项；顺带修正旧测试 `test_workbench_returns_today_and_cumulative_funnel_counts` 的夹具未写发送历史的问题）；前端 17 个测试文件 105 项通过（新增岗位池跨页全选/投递/移入回收站 3 项），`npm run build` 通过。后端和前端均已重启/重新构建，`http://127.0.0.1:8686` 已在提供新版本。
+
+### 2.6 AI Token 用量监视（2026-12-17）
+
+- `ai/credentials.py` 在 Anthropic 与 OpenAI 兼容两条真实调用路径收到响应后读取 `usage`，统一归一化为：`input_tokens`（总输入，= Anthropic 新输入 + `cache_read_input_tokens` + `cache_creation_input_tokens`；OpenAI 用 `prompt_tokens`）、`output_tokens`、`cached_input_tokens`（缓存命中）、`cache_creation_input_tokens`（缓存写入）和 `total_tokens`。OpenAI 从 `prompt_tokens_details.cached_tokens` 或 `prompt_cache_hit_tokens` 取缓存命中。每个返回了 usage 的 API 尝试都会记一条（包括截断后重试成功的尝试）；连接失败等没有响应的尝试不计。
+- `db.py` 新增 `ai_usage_events` 表和 `record_ai_usage()`、`get_ai_usage_summary()`。`web/server.py` 的 `_task_config` 注入 `_usage_db_path`，`web/tasks.py` 的 `_run` 注入 `_usage_task_id`，因此监控只对工作台任务生效，任务内并发评分线程按各自 `task_id` 汇总；写入失败会被静默跳过，绝不影响评分/招呼语/发送。直接调用 AI 的旧单元测试没有 `_usage_db_path`，不会写真实数据库。
+- `/api/workbench` 新增 `ai_usage: {task, today}`：`task` 是当前运行任务或最近一次任务的累计，`today` 是本机自然日累计；每 5 秒随工作台轮询刷新。`ScoringProgress.tsx` 在评分进度下方显示“输入（含缓存）、输出、缓存命中及命中率、缓存写入（有则显示）、合计、模型调用次数”。缓存命中率 = `cached_input_tokens / input_tokens × 100%`；提供商未返回缓存字段时显示 0/0.0%。
+- 说明：该功能从本版本部署后开始记录，部署前已经完成的评分调用无法追溯。真实 OpenCode Go 小请求探针已验证 Anthropic 路径能落库（示例：输入 9、输出 2、缓存命中 0）；部署后 `/api/workbench` 的 `ai_usage.task/today` 结构正常，库中 `ai_usage_events` 表已创建。
+
+### 2.7 修复 BOSS 平台预设招呼语导致重复发送（2026-12-17）
+
+- 现象：截图里同一 HR 收到两条招呼语，第一条是 BOSS 平台生成的预设文案，第二条是配置里的固定模板；数据库只记录了第二条 `sent`（平台预设那条不经过 BossHunter 的记录路径）。
+- 根因：`executor/sender.py` 的 `_handle_greet_popup` 检测到 BOSS 预设招呼语弹窗（`.greet-boss-pop`/`.greet-pop` 或包含“预设招呼语/默认招呼语/自动招呼语/打招呼语”的弹窗）时调用 `_confirm_preset_greeting`，点击确认后**平台文案已经先被发送**；随后正常流程进入聊天页，又发送自定义招呼语，造成同一会话两条消息。该问题只在首次沟通出现平台预设弹窗时触发。
+- 修复：`_handle_greet_popup` 现在遇到预设招呼语弹窗不再自动确认，直接返回失败 `platform_preset_greeting_requires_manual`（历史说明包含“重复”；发送循环会把该岗位标为 `error` 并继续后续岗位，同时关闭页面）。`_confirm_preset_greeting` 保留为底层函数但不再被发送流程调用；设置时间窗口检查仍在最前。已经发出去的双消息无法自动撤回；此后遇到平台预设弹窗的岗位会停在“发送失败/需人工处理”，请在 BOSS 中人工处理后再重试。`tests/test_job_selection.py` 已更新对应测试并新增防重复断言。
+- 2026-12-17 验证：`tests/test_job_selection.py` 30 项通过；`tests/test_send_windows.py`、`tests/test_ai_credentials.py` 等 105 项通过；`tests/test_web_api_routes.py` 152 项通过；前端 17 个测试文件 107 项通过；`npm run build` 与 `py_compile` 通过。服务已重启，静态资源哈希 `index-3X_QcOCf.js`。
 
 ## 3. 不提交到 git 的本地文件
 

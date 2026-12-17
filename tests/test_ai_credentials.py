@@ -1,8 +1,11 @@
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from bosshunter.ai import credentials
+from bosshunter.db import get_ai_usage_summary, get_db
 
 
 class AnthropicCredentialTests(unittest.TestCase):
@@ -837,6 +840,85 @@ class AnthropicCredentialTests(unittest.TestCase):
         payload = post.call_args.kwargs["json"]
         self.assertNotIn("thinking", payload)
         self.assertEqual(payload["max_tokens"], 3072)
+
+
+class TokenUsageTrackingTests(unittest.TestCase):
+    def test_normalizes_anthropic_usage_including_cache_reads_and_writes(self):
+        usage = SimpleNamespace(
+            input_tokens=100,
+            output_tokens=40,
+            cache_read_input_tokens=800,
+            cache_creation_input_tokens=50,
+        )
+        self.assertEqual(credentials.normalize_ai_usage(usage), {
+            "input_tokens": 950,
+            "output_tokens": 40,
+            "cached_input_tokens": 800,
+            "cache_creation_input_tokens": 50,
+        })
+
+    def test_normalizes_openai_usage_cached_prompt_tokens(self):
+        usage = {
+            "prompt_tokens": 1000,
+            "completion_tokens": 120,
+            "prompt_tokens_details": {"cached_tokens": 600},
+        }
+        self.assertEqual(credentials.normalize_ai_usage(usage), {
+            "input_tokens": 1000,
+            "output_tokens": 120,
+            "cached_input_tokens": 600,
+            "cache_creation_input_tokens": 0,
+        })
+        self.assertIsNone(credentials.normalize_ai_usage({}))
+        self.assertIsNone(credentials.normalize_ai_usage(None))
+
+    def test_records_task_scoped_usage_and_aggregates_cache_hit_rate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "usage.db"
+            conn = get_db(db_path)
+            conn.close()
+            config = {"_usage_db_path": str(db_path), "_usage_task_id": "score-task"}
+            credentials._record_ai_call_usage(
+                config, "scoring", "anthropic", "model-a",
+                {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 300, "cache_creation_input_tokens": 0},
+            )
+            credentials._record_ai_call_usage(
+                config, "scoring", "anthropic", "model-a",
+                {"input_tokens": 400, "output_tokens": 80, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 50},
+            )
+            credentials._record_ai_call_usage(
+                {"_usage_db_path": str(db_path), "_usage_task_id": "other-task"},
+                "scoring", "anthropic", "model-a",
+                {"input_tokens": 999, "output_tokens": 999},
+            )
+            conn = get_db(db_path)
+            try:
+                summary = get_ai_usage_summary(conn, task_id="score-task")
+                today = get_ai_usage_summary(conn, today=True)
+                other = get_ai_usage_summary(conn, task_id="missing")
+            finally:
+                conn.close()
+        self.assertEqual(summary, {
+            "requests": 2,
+            "input_tokens": 950,
+            "output_tokens": 100,
+            "cached_input_tokens": 400,
+            "cache_creation_input_tokens": 50,
+            "total_tokens": 1050,
+            "cache_hit_rate": 42.1,
+        })
+        self.assertEqual(today["requests"], 3)
+        self.assertEqual(other["requests"], 0)
+        self.assertIsNone(other["cache_hit_rate"])
+
+    def test_untracked_config_does_not_write_to_database(self):
+        with patch("bosshunter.db.record_ai_usage") as record:
+            credentials._record_ai_call_usage(
+                {"_usage_task_id": "not-configured"},
+                "scoring", "anthropic", "model-a",
+                {"input_tokens": 10, "output_tokens": 2},
+            )
+        record.assert_not_called()
 
 
 if __name__ == "__main__":

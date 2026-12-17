@@ -14,6 +14,130 @@ _MODEL_RESOLVE_CACHE: dict[tuple[str, str, str], str] = {}
 _THINKING_MODES = {"auto", "disabled", "enabled", "off"}
 
 
+def _usage_mapping(value: object) -> dict:
+    """Normalize SDK usage objects and plain dict payloads to a dict."""
+    if value is None:
+        return {}
+    if isinstance(value, dict):
+        return value
+    for method in ("model_dump", "to_dict", "dict"):
+        fn = getattr(value, method, None)
+        if callable(fn):
+            try:
+                converted = fn()
+                if isinstance(converted, dict):
+                    return converted
+            except Exception:
+                pass
+    converted = {}
+    for key in (
+        "input_tokens", "output_tokens", "prompt_tokens", "completion_tokens",
+        "cache_read_input_tokens", "cache_creation_input_tokens",
+        "cache_read_tokens", "cache_write_tokens", "prompt_tokens_details",
+        "input_tokens_details", "cache_creation", "prompt_cache_hit_tokens",
+        "cached_tokens",
+    ):
+        if hasattr(value, key):
+            converted[key] = getattr(value, key)
+    return converted
+
+
+def _usage_number(mapping: dict, *keys: str) -> int:
+    for key in keys:
+        value = mapping.get(key)
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            try:
+                number = int(float(value))
+            except (TypeError, ValueError):
+                continue
+        if number > 0:
+            return number
+    return 0
+
+
+def _nested_usage_number(mapping: dict, parent_keys: tuple[str, ...], child_key: str) -> int:
+    for parent_key in parent_keys:
+        nested = _usage_mapping(mapping.get(parent_key))
+        value = _usage_number(nested, child_key)
+        if value:
+            return value
+    return 0
+
+
+def normalize_ai_usage(usage: object) -> dict[str, int] | None:
+    """Normalize Anthropic and OpenAI-compatible usage payloads.
+
+    ``input_tokens`` is the total input count (fresh + cache read + cache write),
+    so cache hit rate is comparable across providers.
+    """
+    data = _usage_mapping(usage)
+    if not data:
+        return None
+    openai_shape = any(
+        key in data
+        for key in ("prompt_tokens", "completion_tokens", "prompt_tokens_details", "input_tokens_details")
+    )
+    if openai_shape:
+        input_total = _usage_number(data, "prompt_tokens", "input_tokens")
+        output_tokens = _usage_number(data, "completion_tokens", "output_tokens")
+        cached = _nested_usage_number(
+            data, ("prompt_tokens_details", "input_tokens_details"), "cached_tokens",
+        ) or _usage_number(data, "prompt_cache_hit_tokens", "cached_tokens")
+        cache_creation = 0
+    else:
+        fresh_input = _usage_number(data, "input_tokens")
+        cached = _usage_number(data, "cache_read_input_tokens", "cache_read_tokens")
+        cache_creation = _usage_number(data, "cache_creation_input_tokens", "cache_write_tokens")
+        if not cache_creation:
+            cache_creation = _usage_number(
+                _usage_mapping(data.get("cache_creation")),
+                "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens", "input_tokens",
+            )
+        output_tokens = _usage_number(data, "output_tokens", "completion_tokens")
+        input_total = fresh_input + cached + cache_creation
+    if not any((input_total, output_tokens, cached, cache_creation)):
+        return None
+    return {
+        "input_tokens": input_total,
+        "output_tokens": output_tokens,
+        "cached_input_tokens": cached,
+        "cache_creation_input_tokens": cache_creation,
+    }
+
+
+def _record_ai_call_usage(
+    config: dict,
+    purpose: str | None,
+    provider: str,
+    model: str,
+    usage: object,
+) -> None:
+    """Persist usage for task-scoped calls; monitoring is always best-effort."""
+    if not isinstance(config, dict) or not config.get("_usage_db_path"):
+        return
+    normalized = normalize_ai_usage(usage)
+    if not normalized:
+        return
+    try:
+        from bosshunter.db import record_ai_usage
+
+        record_ai_usage(
+            config.get("_usage_db_path"),
+            task_id=str(config.get("_usage_task_id") or ""),
+            purpose=str(purpose or "general"),
+            provider=provider,
+            model=model,
+            **normalized,
+        )
+    except Exception:
+        # Usage monitoring must never break an AI request or hide its real error.
+        return
+
+
 def _ambient_proxy_vars() -> bool:
     """Return true when process-level proxy settings could affect AI calls."""
     return any(os.environ.get(name) for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"))
@@ -612,6 +736,7 @@ def call_anthropic_text(
                 compatibility_error = exc
                 continue
             raise normalize_ai_error(exc) from exc
+        _record_ai_call_usage(config, purpose, "anthropic", model, getattr(response, "usage", None))
         if getattr(response, "stop_reason", None) == "max_tokens":
             output_truncated = True
             continue
@@ -679,6 +804,13 @@ def call_openai_compatible_text(
             raise normalize_ai_error(exc, response) from exc
 
         payload_data = response.json()
+        _record_ai_call_usage(
+            config,
+            purpose,
+            "openai_compatible",
+            model,
+            payload_data.get("usage") if isinstance(payload_data, dict) else None,
+        )
         choices = payload_data.get("choices", []) if isinstance(payload_data, dict) else []
         if not choices:
             if isinstance(payload_data, dict):
