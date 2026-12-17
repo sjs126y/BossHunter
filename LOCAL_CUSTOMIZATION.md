@@ -31,7 +31,7 @@
 - AI 调用抛出 `AIRequestError`（鉴权、网络等）时，本轮剩余岗位改用兜底招呼语，不会中断批次；结果写入 `history` 表 `action='greeting_tag'`，并在日志打印「AI 判定标签：xxx」。
 - 配置页（关闭 AI 生成招呼语后）出现「分岗位招呼语（AI 自动判定标签）」编辑区，可增删标签；前后端都会校验：标签非空、≤40 字、不重复，判定说明非空、≤500 字，招呼语非空、≤300 字。
 - `server.py` 的 `_refresh_greeting_settings` 白名单已包含 `greeting_templates`，长驻监测任务会读取新配置。
-- 当前 `config.yaml` 里的两个标签（`java后端`、`agent`）与文案是个人配置，不在 git 跟踪范围内；用户要求 Java 后端招呼语**不要提“实习经历”**（本人就是来找实习的）。
+- 当前 `config.yaml` 配置了 5 个标签（`Java 后端`、`AI Agent / 大模型应用`、`软件测试`、`IT 实施 / 运维 / 技术支持`、`数据分析 / AI 评测`）和中性的 `fixed_greeting` 兜底文案（未命中标签时不会落到第一个标签）；详见 2.4。用户要求 Java 后端招呼语**不要提“实习经历”**（本人就是来找实习的）。
 
 ### 2.2 OpenCode Go 与 Anthropic SDK 兼容
 
@@ -48,6 +48,15 @@
 - `credentials.normalize_ai_error` 现在会沿异常 `__cause__/__context__` 链识别 `httpx2`、`httpcore2`、`APIConnectionError`、`APITimeoutError` 等，归类为 `network`（“AI 服务连接失败或超时”）。
 - `scorer._call_scoring_ai` 对 `network` / `request_failed` 自动重试，共 3 次尝试（失败后间隔 2s、4s），重试过程响应 `_workbench_stop_event` 停止信号；仍失败才像原来一样暂停整批并保留剩余清单。其他错误（鉴权、额度、限流、上下文超限等）不重试。
 - 网页「重新评分 / 继续评分」可以从 `scoring_runs` 保存的剩余岗位继续。
+
+### 2.4 当前求职搜索配置（2026-12-17 扩容）
+
+- `config.yaml` 的 `search` 与 `platforms.boss.search` 保持同步：18 个关键词（`Java实习`、`后端开发实习`、`Java开发`、`软件开发实习`、`Python实习`、`Agent开发`、`AI应用开发`、`大模型应用`、`智能体开发`、`RAG`、`AI实习生`、`软件测试实习`、`测试开发实习`、`实施工程师实习`、`技术支持实习`、`IT运维实习`、`数据分析实习`、`信息化实习`）；11 个城市（北京、杭州、上海、深圳、广州、东莞、佛山、南宁、珠海、成都、武汉），`profile.target_cities` 同步；`max_pages: 3`。
+- 理论上限为 18 × 11 × 3 = 594 个搜索页（不是 378，因为当前是 11 个城市）。`collection.daily_search_page_limit: 60`、`daily_detail_page_limit: 900`、`city_yield_policy.enabled: true`、`collection_delay_multiplier: 1.5` 均未放宽；实际采集仍受单日页额度和低产城市策略限制。`collection.auto_score_default: true`、`scoring.threshold: 71`、`scoring.max_candidates: 40` 保持启用，`profile.hr_active_max_days: 3` 保持启用。
+- 岗位去重：采集时 `orchestrator.JobProcessor.inspect` 调用 `job_identity_exists`，按 `(source_platform, source_job_id)` 跨所有关键词和城市判重，入库时 `insert_job_if_new` 兜底。2026-12-17 核对 `data/bosshunter.db` 共 72 个岗位，`source_job_id` 重复 0 组、标题+公司重复 0 组。
+- 实习时长与匹配度：没有独立的“实习时长硬过滤”配置字段；AI 评分（`ai/scorer.py`）读取完整简历（含“可随时到岗，实习 6 个月以上”）和完整 JD，在评分理由中核对每周到岗天数、可实习时长等要求，再由 `scoring.threshold: 71` 筛选。`profile.recruitment_type` 已从无效值“实习”改为系统支持的 `both`（原值在评分提示中会被当作“未填写”）。如果以后需要按具体时长做硬性过滤，要新增结构化配置字段并在采集/预筛层解析 JD 或 BOSS 卡片标签，不能直接复用 `allow_internship` 布尔值。
+- 分岗位招呼语 5 类：`Java 后端`、`AI Agent / 大模型应用`、`软件测试`、`IT 实施 / 运维 / 技术支持`、`数据分析 / AI 评测`；`ai_greeting_enabled: false` 仍为固定文案模式。`fixed_greeting` 为中性兜底（AI 返回 `other`、无法识别或分类接口异常时使用）。2026-12-17 用真实 AI 对 8 条示例岗位（Java 后端、Agent 开发、软件测试、ERP 实施、IT 运维、AI 大模型评测、数据分析、AI 产品经理）分类，全部符合预期（最后一条为 `other` → 兜底）。
+- 修改前备份在 `data/backups/config.yaml.bak-*-before-search-expand`（`data/` 不入 git）。
 
 ## 3. 不提交到 git 的本地文件
 
@@ -99,7 +108,7 @@ npm run build
 cd ../../../..
 ```
 
-（2026-12-15 上次验证：上述 Python 测试通过，前端 `npm run build` 通过。）
+（2026-12-17 搜索配置扩容后验证：`test_greeting_templates.py`、`test_fixed_greeting.py`、`test_greeting_preference.py`、`test_greeting_internship_defaults.py`、`test_web_config_api.py`、`test_internship_guard.py`、`test_scoring_retry.py`、`test_ai_credentials.py`、`test_config_credentials.py` 共 236 项通过；`test_collection_orchestrator.py`、`test_collection_models.py`、`test_prefilter_salary.py`、`test_job_filters.py` 共 99 项通过；`greeting_config_error` 为空，`normalize_collection_options` 解析出 18 个关键词、11 个城市、3 页且城市编码齐全；`bosshunter ai-status` 正常。2026-12-15 上次验证时前端 `npm run build` 通过，本次未改前端代码。）
 
 ## 6. 运行 / 重启
 
