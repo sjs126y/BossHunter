@@ -82,6 +82,15 @@
 - 修复：`_handle_greet_popup` 现在遇到预设招呼语弹窗不再自动确认，直接返回失败 `platform_preset_greeting_requires_manual`（历史说明包含“重复”；发送循环会把该岗位标为 `error` 并继续后续岗位，同时关闭页面）。`_confirm_preset_greeting` 保留为底层函数但不再被发送流程调用；设置时间窗口检查仍在最前。已经发出去的双消息无法自动撤回；此后遇到平台预设弹窗的岗位会停在“发送失败/需人工处理”，请在 BOSS 中人工处理后再重试。`tests/test_job_selection.py` 已更新对应测试并新增防重复断言。
 - 2026-12-17 验证：`tests/test_job_selection.py` 30 项通过；`tests/test_send_windows.py`、`tests/test_ai_credentials.py` 等 105 项通过；`tests/test_web_api_routes.py` 152 项通过；前端 17 个测试文件 107 项通过；`npm run build` 与 `py_compile` 通过。服务已重启，静态资源哈希 `index-3X_QcOCf.js`。
 
+### 2.8 运维/实施/测试方向评分加权与求职方向偏好（2026-12-18）
+
+- 新增 `profile.career_preference`（求职方向偏好，默认空字符串，UI/API 限制 800 字）。当前个人值写入 `config.yaml`：主方向 Java 后端 / AI Agent，同时正在学习软件测试、IT 实施、运维、技术支持等方向，愿意先争取这些方向的实习积累经验；相关工具和流程愿意在岗学习。配置页“个人信息”新增文本框可编辑；`web/config_schema.json` 同步字段；`server.api_config_post` 校验文本类型和 800 字上限。
+- `ai/scorer.py` 的 `SCORING_PROMPT` 注入 `candidate_career_preference`，并加入“求职方向偏好与相邻岗位从宽规则”：仅当偏好明确包含运维、实施、技术支持、软件测试等相邻方向时，对这类岗位按可迁移能力评估——有计算机基础与后端项目实践时核心职责通常 26-38 分且至少 24 分（不因缺少同名经验给 0-23）、可迁移证据 16-23 分、未写明的每周到岗天数/实习时长/薪资接受度不扣硬性要求分、常用工具与流程按可在岗学习给 6-9 分。同时收紧封顶触发：`technical_required` 只用于 C/C++ 底层/嵌入式/芯片/深度学习算法研究等高度专业硬技术，一般 Linux/网络/数据库/脚本/测试工具/监控/ERP 不触发；`weak_core_transfer` 只用于销售获客、产品、运营、设计、纯研究等明显不相关方向，不因运维/实施/测试缺少直接经验触发。主方向（Java 后端/AI 应用）仍按实际证据评分。
+- 说明：偏好中的“正在学习/愿意接受”只代表真实意愿，明确禁止模型把意愿当作已掌握技能或编造经历。
+- 试评校准（不改库，调用真实 AI）：59 分“AI 实施运维实习生”按首版规则得 70，补上核心职责 24 分下限后得 80；69 分“实施实习生”→80；65 分“软件测试初级工程师”→82；64 分“技术支持工程师”→79；36 分“桌面运维实习生”→77；38 分“硬件测试工程师”→58（仍被淘汰，未盲目放行）。
+- 已按新规则重评原有 65 个“运维/实施/测试/技术支持/ERP/桌面/信息化”且状态为 `filtered` 的岗位（并发 2，写入 `ai_usage_events`）：**52 个由 filtered 变为 ready，13 个仍为 filtered**。典型变化：实施实习生 69→74；软件测试初级工程师 65→78；实习技术支持工程师 64→80；AI 实施运维实习生 59→73；运维工程师(实习生) 47→77；软件测试实习生 44→80；桌面运维 36→62 仍过滤、硬件测试 38→58/36→56 仍过滤。明细保存于 `data/backups/rescore-ops-testing-20261218-104406.json`；重评后活跃岗位状态：filtered 239、ready 52、sent 35、error 1（共 327）。
+- 验证：`tests/test_scoring_preferences.py`（新增 3 项）及 `test_scoring_evidence.py`、`test_scoring_config.py`、`test_web_api_routes.py` 共 171 项 + 53 子测试通过；前端 17 个测试文件 107 项通过；`npm run build` 通过（哈希 `index-CkAGt6QM.js`）；`py_compile` 通过。服务已重启；启动脚本使用 `-SkipChrome` 时只启动工作台，Chrome/登录态需自行打开。
+
 ## 3. 不提交到 git 的本地文件
 
 `.gitignore` 已忽略，更新代码时它们**不会受影响**，也不应该被 `git add -f`：

@@ -2711,6 +2711,11 @@ def api_config_post():
 		profile = data.get("profile", {})
 		if profile.get("salary_min", 0) > profile.get("salary_max", 0) and profile.get("salary_max", 0) > 0:
 			return _json_response({"error": "salary_min must be <= salary_max"}, 400)
+		career_preference = profile.get("career_preference", "")
+		if not isinstance(career_preference, str):
+			return _json_response({"error": "求职方向偏好必须为文本"}, 400)
+		if len(career_preference.strip()) > 800:
+			return _json_response({"error": "求职方向偏好不能超过800字"}, 400)
 
 		from bosshunter.ai.greeter import greeting_config_error
 		if error := greeting_config_error(data):

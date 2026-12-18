@@ -8,6 +8,7 @@
         {"key": "resume_path", "label": "简历文件路径", "type": "file", "description": "上传 .md 格式简历"},
         {"key": "education", "label": "最高学历", "type": "select", "options": ["博士", "硕士", "本科", "大专", "其他"], "default": "", "description": "用于 AI 评分时判断岗位学历要求与个人背景的匹配度"},
         {"key": "recruitment_type", "label": "求职招聘类型", "type": "select", "options": ["campus", "experienced", "both"], "default": "", "description": "选择校招、社招或两者均可"},
+        {"key": "career_preference", "label": "求职方向偏好（评分参考）", "type": "textarea", "default": "", "description": "说明愿意接受的方向和当前学习情况（最多800字）；只影响 AI 匹配评分，不会把意愿当成已有技能，也不会编造经历"},
         {"key": "ai_greeting_enabled", "label": "AI 生成招呼语", "type": "switch", "default": true, "description": "关闭后使用固定招呼语，发送仍需确认"},
         {"key": "fixed_greeting", "label": "固定招呼语", "type": "textarea", "default": "", "description": "关闭 AI 招呼语且未配置分岗位招呼语时必填，最多300字；未命中标签时也作为兜底文案"},
         {"key": "greeting_templates", "label": "分岗位招呼语", "type": "object", "default": [], "description": "关闭 AI 招呼语时启用：每项包含标签名称、判定说明和招呼语，由 AI 判断岗位标签后发送对应招呼语"},

@@ -341,6 +341,18 @@ export default function ConfigPage() {
                 </Select>
               </Field>
             </div>
+            <Field label="求职方向偏好（AI 评分参考）">
+              <textarea
+                aria-label="求职方向偏好"
+                value={config.profile?.career_preference || ''}
+                onChange={e => updateConfig('profile.career_preference', e.target.value)}
+                placeholder="例如：主攻 Java 后端 / AI 应用，同时正在学习并愿意接受软件测试、IT 实施、运维、技术支持等方向，希望先积累实习经验"
+                rows={3}
+                maxLength={800}
+                className="w-full resize-y rounded-md border border-card-border bg-surface px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted focus:border-primary"
+              />
+              <p className="mt-1 text-xs text-muted">用于 AI 评分时理解你的求职意愿；只会把意愿作为正向参考，不会把正在学习的内容当成已有经历。</p>
+            </Field>
             <div className="flex items-center justify-between gap-3">
               <div>
                 <label className="text-xs text-foreground">AI 生成招呼语</label>

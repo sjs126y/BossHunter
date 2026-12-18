@@ -270,6 +270,28 @@ class WebApiRouteTests(unittest.TestCase):
             self.assertEqual(profile["fixed_greeting"], "您好，我想了解这个岗位。")
             self.assertEqual(profile["greeting_preference"], "不要问问题")
 
+    def test_career_preference_validates_and_persists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server.set_base_dir(Path(tmp))
+            server._write_config({"profile": {"education": "本科"}})
+            before = server.CONFIG_PATH.read_bytes()
+            for invalid in ("字" * 801, 123):
+                status, _, body = self._request(
+                    "/api/config", "POST", {"profile": {"career_preference": invalid}},
+                )
+                self.assertTrue(status.startswith("400"), body)
+                self.assertEqual(server.CONFIG_PATH.read_bytes(), before)
+
+            preference = "正在学习软件测试、IT 实施和运维，愿意先积累实习经验"
+            status, _, body = self._request(
+                "/api/config", "POST",
+                {"profile": {"education": "本科", "career_preference": preference}},
+            )
+            self.assertTrue(status.startswith("200"), body)
+            status, _, body = self._request("/api/config")
+            self.assertTrue(status.startswith("200"), body)
+            self.assertEqual(json.loads(body)["profile"]["career_preference"], preference)
+
     def test_model_list_uses_draft_settings_and_preserves_saved_config(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {}, clear=True):
             server.set_base_dir(Path(tmp))

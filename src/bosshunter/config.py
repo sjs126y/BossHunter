@@ -76,6 +76,7 @@ DEFAULTS: dict[str, Any] = {
         "education": "",
         "recruitment_type": "",
         "greeting_preference": "",
+        "career_preference": "",
         "ai_greeting_enabled": True,
         "fixed_greeting": "",
         "greeting_templates": [],
