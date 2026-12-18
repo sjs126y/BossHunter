@@ -82,14 +82,24 @@
 - 修复：`_handle_greet_popup` 现在遇到预设招呼语弹窗不再自动确认，直接返回失败 `platform_preset_greeting_requires_manual`（历史说明包含“重复”；发送循环会把该岗位标为 `error` 并继续后续岗位，同时关闭页面）。`_confirm_preset_greeting` 保留为底层函数但不再被发送流程调用；设置时间窗口检查仍在最前。已经发出去的双消息无法自动撤回；此后遇到平台预设弹窗的岗位会停在“发送失败/需人工处理”，请在 BOSS 中人工处理后再重试。`tests/test_job_selection.py` 已更新对应测试并新增防重复断言。
 - 2026-12-17 验证：`tests/test_job_selection.py` 30 项通过；`tests/test_send_windows.py`、`tests/test_ai_credentials.py` 等 105 项通过；`tests/test_web_api_routes.py` 152 项通过；前端 17 个测试文件 107 项通过；`npm run build` 与 `py_compile` 通过。服务已重启，静态资源哈希 `index-3X_QcOCf.js`。
 
-### 2.8 运维/实施/测试方向评分加权与求职方向偏好（2026-12-18）
+### 2.8 求职方向偏好与运维/实施/测试评分校准（2026-12-18，最终版）
 
-- 新增 `profile.career_preference`（求职方向偏好，默认空字符串，UI/API 限制 800 字）。当前个人值写入 `config.yaml`：主方向 Java 后端 / AI Agent，同时正在学习软件测试、IT 实施、运维、技术支持等方向，愿意先争取这些方向的实习积累经验；相关工具和流程愿意在岗学习。配置页“个人信息”新增文本框可编辑；`web/config_schema.json` 同步字段；`server.api_config_post` 校验文本类型和 800 字上限。
-- `ai/scorer.py` 的 `SCORING_PROMPT` 注入 `candidate_career_preference`，并加入“求职方向偏好与相邻岗位从宽规则”：仅当偏好明确包含运维、实施、技术支持、软件测试等相邻方向时，对这类岗位按可迁移能力评估——有计算机基础与后端项目实践时核心职责通常 26-38 分且至少 24 分（不因缺少同名经验给 0-23）、可迁移证据 16-23 分、未写明的每周到岗天数/实习时长/薪资接受度不扣硬性要求分、常用工具与流程按可在岗学习给 6-9 分。同时收紧封顶触发：`technical_required` 只用于 C/C++ 底层/嵌入式/芯片/深度学习算法研究等高度专业硬技术，一般 Linux/网络/数据库/脚本/测试工具/监控/ERP 不触发；`weak_core_transfer` 只用于销售获客、产品、运营、设计、纯研究等明显不相关方向，不因运维/实施/测试缺少直接经验触发。主方向（Java 后端/AI 应用）仍按实际证据评分。
-- 说明：偏好中的“正在学习/愿意接受”只代表真实意愿，明确禁止模型把意愿当作已掌握技能或编造经历。
-- 试评校准（不改库，调用真实 AI）：59 分“AI 实施运维实习生”按首版规则得 70，补上核心职责 24 分下限后得 80；69 分“实施实习生”→80；65 分“软件测试初级工程师”→82；64 分“技术支持工程师”→79；36 分“桌面运维实习生”→77；38 分“硬件测试工程师”→58（仍被淘汰，未盲目放行）。
-- 已按新规则重评原有 65 个“运维/实施/测试/技术支持/ERP/桌面/信息化”且状态为 `filtered` 的岗位（并发 2，写入 `ai_usage_events`）：**52 个由 filtered 变为 ready，13 个仍为 filtered**。典型变化：实施实习生 69→74；软件测试初级工程师 65→78；实习技术支持工程师 64→80；AI 实施运维实习生 59→73；运维工程师(实习生) 47→77；软件测试实习生 44→80；桌面运维 36→62 仍过滤、硬件测试 38→58/36→56 仍过滤。明细保存于 `data/backups/rescore-ops-testing-20261218-104406.json`；重评后活跃岗位状态：filtered 239、ready 52、sent 35、error 1（共 327）。
-- 验证：`tests/test_scoring_preferences.py`（新增 3 项）及 `test_scoring_evidence.py`、`test_scoring_config.py`、`test_web_api_routes.py` 共 171 项 + 53 子测试通过；前端 17 个测试文件 107 项通过；`npm run build` 通过（哈希 `index-CkAGt6QM.js`）；`py_compile` 通过。服务已重启；启动脚本使用 `-SkipChrome` 时只启动工作台，Chrome/登录态需自行打开。
+- 新增 `profile.career_preference`（求职方向偏好，默认空字符串，UI/API 限制 800 字）。配置页“个人信息”和 `web/config_schema.json` 同步；`server.api_config_post` 校验文本类型和 800 字上限。最终个人值：主方向 Java 后端 / AI 应用；正在学习软件测试、IT 实施、运维、技术支持等方向，愿意接受这些方向的实习机会积累经验；**这些只表示学习意愿和求职开放度，不代表已有岗位经验，评分仍以简历证据和 JD 要求为准**。修改前备份：`data/backups/config.yaml.bak-20261218-123411-before-balanced-scoring`。
+- 发展过程：首版“相邻岗位从宽规则”给核心职责设了 24 分下限、工具行业默认 6-9、并限制封顶只用于明显不相关岗位；按此重评 65 个原有 filtered 岗位后 52 个变为 ready，明显偏松（很多纯测试/运维/软件支持岗位从 40-60 分升到 74-80，硬件测试、游戏 QA、纯行政也接近通过）。当天按反馈收紧为最终版“相邻岗位评估”规则：
+  - **意愿不等于经验**：正在学习/愿意接受只能作为培养潜力，不能单独作为通过依据；主方向（Java 后端/AI 应用）仍按实际证据评分。
+  - 只有 JD 日常核心职责与简历中的具体实践（Java/Python、后端接口、数据库/缓存/消息队列、接口联调、异常与边界、幂等/状态流转/对账、权限/日志排查、脚本/实验评估等）**逐项明确可迁移**时，才按相邻岗位给实质分：软件测试/测试开发中的接口或功能验证、缺陷定位、自动化/测试工具开发给核心职责 24-34；技术支持/实施/运维中的系统联调、部署支持、数据/日志排查、脚本自动化等给 22-32；可迁移证据具体实践 18-22，仅通用背景/课程/意愿 8-14。
+  - 仅部分职责相关或需要大量新领域知识（硬件测试、芯片/EDA、机器人仿真、游戏 QA、网络工程、纯行政、特定 ERP 模块实施）核心职责 8-20；工具行业 2-4。初级测试/技术支持/ERP 实施等若 JD 未把工具列为明确必备或允许培养，常见工具流程给 5-7（不给默认 6-9，也不因未列出直接给 2-4）。未写明的每周到岗天数、实习时长、薪资接受度只列待确认，不扣硬性要求分。
+  - 封顶更严格：`weak_core_transfer` 最高 70，核心职责缺少直接或实质相邻证据、只有通用背景/学习意愿，或岗位偏硬件/芯片/游戏 QA/纯行政等时必须填写，不再因岗位名称带“测试/运维/实施/技术支持”豁免；`technical_required` 只用于 C/C++ 底层/嵌入式、芯片/硬件/EDA、算法研究、深度网络工程等高度专业硬技术，普通测试/技术支持/ERP/基础运维工具不触发。评分原则写入“宁缺毋滥”。
+- 最终稿真实 AI 试评（不写库）：软件测试初级 78→75、测试开发 78→77、中国电信安全软件测试 78→72（通过）；实施 74→60、技术支持（金山）77→53、运维（道一云）78→68、游戏测试 74→65、行政（IT）77→39（不通过）。
+- 数据库校准：先按最终稿重评当前仍为 ready 的 34 个相邻方向岗位，4 个保持 ready（项目经理-鸿翼 75、ERP开发-长泱 79、技术支持-中测智绘 73、测试实习生-浙江大沩 76），30 个回到 filtered；又重评 2 个泛化“实习生”岗位（中合建 76→81 仍 ready，臻善 73→60 filtered）。其余当时为 `rejected/sent` 的岗位是用户已处理记录，未触碰。最终活跃岗位状态：**filtered 381、rejected 53、ready 38、sent 35、error 3（共 510）**；ready 里主要剩余 Java/AI/后端开发岗，运维/实施/测试相邻方向仅少数真正能逐项对应职责的岗位保留。明细：`data/backups/balanced-rescore-20261218-140746.json`；此前偏松结果仅作历史记录保留在 `data/backups/rescore-ops-testing-20261218-104406.json`。
+- 验证：`tests/test_scoring_preferences.py`（3 项）加 `test_scoring_evidence.py`、`test_scoring_config.py`、`test_web_api_routes.py` 共 171 项 + 53 子测试通过；改造前后前端均 107 项通过，`npm run build` 通过（哈希 `index-CkAGt6QM.js`）；`py_compile` 通过。BossHunter 服务已重启加载最终提示词（`-SkipChrome`，Chrome/登录态需自行打开）。
+
+### 2.9 本机 Clash 代理残留清理（2026-12-18）
+
+- 诊断：Windows WinINET 系统代理 `ProxyEnable=1`、`ProxyServer=127.0.0.1:7897`；同时用户级环境变量 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` 均指向 `127.0.0.1:7897`，DSH 当前进程环境也继承了它们。只要 Clash 退出而代理环境仍存在，新启动的 DSH/Node 请求就会连到无人监听的 7897 而失败；直接绕过代理访问 `https://api.deepseek.com` 能拿到 HTTP 401（TLS 与网络本身通）。
+- 已处理：删除用户级 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 及对应小写变量（`NO_PROXY=localhost,127.0.0.1,::1` 保留不影响直连）。当前已运行的 DSH 进程需完全退出后重新打开才会拿到新环境。
+- 系统代理：当前 Clash Verge 仍在运行，所以 WinINET 代理开关保留给 Clash 正常使用；退出 Clash 时应在 Clash Verge 中关闭“系统代理”开关或启用关闭时恢复。若异常退出仍残留，运行工作区根目录 `reset-clash-proxy.ps1`（Clash 运行中默认只清用户环境变量并给出提示；加 `-DisableSystemProxy` 或先正常退出 Clash 后再运行会同时把 `ProxyEnable` 置 0 并清空 `ProxyServer`）。随后重启 DSH。
+- 后续建议：不要给 Clash 配置持久化的全局 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY` 用户变量；需要代理的终端只在单个会话临时设置，或让 Clash 用系统代理/TUN；DSH 这类 Electron/Node 应用在没有代理变量且 Clash 关闭时就能直连。
 
 ## 3. 不提交到 git 的本地文件
 

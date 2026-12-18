@@ -32,11 +32,13 @@ def test_career_preference_is_injected_into_scoring_prompt():
 
     assert "目前正在学习软件测试、IT 实施和运维" in prompt
     assert "仅代表意愿，不等于已掌握技能" in prompt
-    assert "相邻岗位从宽规则" in prompt
-    assert "通常按 26-38 分评价，且至少给 24 分" in prompt
-    assert "不因“每周到岗天数、实习时长、薪资接受度未写明”扣硬性要求分" in prompt
-    assert "一般运维、实施、技术支持、软件测试岗位涉及的 Linux、网络、数据库" in prompt
-    assert "不得因没有直接同名经验触发本封顶" in prompt
+    assert "相邻岗位评估" in prompt
+    assert "按 24-34 分" in prompt
+    assert "只列待确认，不扣硬性要求分" in prompt
+    assert "只有通用计算机基础、课程项目或学习意愿时按 8-14 分" in prompt
+    assert "普通软件测试、技术支持、ERP 实施或基础运维" in prompt
+    assert "宁缺毋滥" in prompt
+    assert "仅仅“愿意学运维/测试”" in prompt
 
 
 def test_empty_career_preference_uses_placeholder_and_rules_stay_scoped_to_preference():
