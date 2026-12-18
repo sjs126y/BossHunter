@@ -101,6 +101,13 @@
 - 系统代理：当前 Clash Verge 仍在运行，所以 WinINET 代理开关保留给 Clash 正常使用；退出 Clash 时应在 Clash Verge 中关闭“系统代理”开关或启用关闭时恢复。若异常退出仍残留，运行工作区根目录 `reset-clash-proxy.ps1`（Clash 运行中默认只清用户环境变量并给出提示；加 `-DisableSystemProxy` 或先正常退出 Clash 后再运行会同时把 `ProxyEnable` 置 0 并清空 `ProxyServer`）。随后重启 DSH。
 - 后续建议：不要给 Clash 配置持久化的全局 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY` 用户变量；需要代理的终端只在单个会话临时设置，或让 Clash 用系统代理/TUN；DSH 这类 Electron/Node 应用在没有代理变量且 Clash 关闭时就能直连。
 
+### 2.10 分岗位招呼语标签覆盖与 BOSS 平台预设招呼语排查（2026-12-18）
+
+- 排查结果：数据库中最近 43 个已生成招呼语的岗位 **全部命中标签**（AI Agent / 大模型应用 28、Java 后端 13、软件测试 1、IT 实施 / 运维 / 技术支持 1），`greeting_tag` 历史没有一条是 `other`/未识别/固定招呼语兜底，且 43 条招呼语文本全部等于某个模板而不是 `fixed_greeting`。因此 BOSS 聊天里出现的“平台固定招呼语”不是标签分类没匹配，而是 **BOSS 账号自己配置的默认/预设招呼语弹窗**：12:26 本地时间那批中有 3 个岗位触发 `platform_preset_greeting_requires_manual`，被保护逻辑停止并标成 `error`（华云科技、贝联珠贯、要务科技），没有发送自定义模板。
+- 对 BOSS 平台侧的解决：请在 BOSS 直聘（网页或 App）的打招呼语/求职设置里**关闭自动招呼语或清空默认招呼语**（只保留 BossHunter 的分岗位模板发送）。`executor/sender.py` 的该错误历史文案已补充这条提示。已经由平台发出去的固定招呼语无法撤回；在关闭平台预设弹窗之前，BossHunter 遇到该弹窗会继续安全停止而不是自动确认造成重复。
+- 标签覆盖改进：抽测当前 38 个 ready 岗位的分类器结果，33 个正常，4 个返回 `other`：泛化“实习生”（中合建咨询）、全栈开发实习生（深至）、Golang 后端开发实习生（游卡）、Python 开发实习生（设备监控/BI 报表方向）。新增第 6 个模板 `通用软件开发 / 后端`（覆盖通用软件开发、全栈、Python/Go 等非 Java 主栈但无法归入 Java 后端/AI Agent 等已有标签的开发岗；文案 167 字，配置校验通过）；同时更新 `JOB_TAG_PROMPT`：混合岗位选最接近、占比最大的标签，不得因方向多输出 `other`；泛化开发标题必须结合 JD，只要核心是写代码/做软件/后端全栈就在开发类标签中选最接近项，只有纯销售/纯行政/纯设计/非技术运营才输出 `other`。个人配置备份：`data/backups/config.yaml.bak-20261218-142407-before-generic-dev-greeting`。
+- 重测：全栈开发实习生、Golang 后端开发实习生、Python 开发实习生均命中 `通用软件开发 / 后端`；测试实习生仍命中 `软件测试`、技术支持/项目经理命中 `IT 实施 / 运维 / 技术支持`、AI Agent/Java 命中原标签；泛化咨询“实习生”仍为 `other` → 中性兜底（合理）。`tests/test_greeting_templates.py`、`test_fixed_greeting.py`、`test_job_selection.py` 共 46 项通过。需要重启 BossHunter 服务加载新的 greeter 提示词与模板校验。
+
 ## 3. 不提交到 git 的本地文件
 
 `.gitignore` 已忽略，更新代码时它们**不会受影响**，也不应该被 `git add -f`：

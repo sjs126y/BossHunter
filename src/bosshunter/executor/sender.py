@@ -389,7 +389,7 @@ def _handle_greet_popup(
         return {
             "success": False,
             "error": "platform_preset_greeting_requires_manual",
-            "history_detail": "检测到 BOSS 平台预设招呼语弹窗：自动确认会先发送平台文案，导致与自定义招呼语重复；已停止发送，请在 BOSS 中人工处理后重试",
+            "history_detail": "检测到 BOSS 平台预设招呼语弹窗：自动确认会先发送平台文案，导致与自定义招呼语重复；已停止发送。请到 BOSS 设置中关闭或清空默认招呼语后重试，否则平台仍会使用它自己的固定招呼语",
             "skip_backoff": True,
         }
     if state.get("kind") == "startchat_dialog":

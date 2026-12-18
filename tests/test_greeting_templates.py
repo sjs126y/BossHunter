@@ -113,3 +113,11 @@ def test_label_response_parsing_is_forgiving():
     assert greeter._parse_job_tag_response('```json\n{"label": "other"}\n```', templates) == 'other'
     assert greeter._parse_job_tag_response('{"label":"unknown"}', templates) is None
     assert greeter._parse_job_tag_response('', templates) is None
+
+
+def test_job_tag_prompt_prefers_closest_software_label_before_other():
+    prompt = greeter.JOB_TAG_PROMPT
+    assert "同时符合多个标签时" in prompt
+    assert "Golang/Python 后端开发" in prompt
+    assert "只要核心工作是写代码" in prompt
+    assert "纯销售、纯行政、纯设计、非技术运营" in prompt
